@@ -113,7 +113,7 @@ SHORTCUT_ICONS={
 }
 
 # Pacote de simulacao de aportes/rebalanceamento.
-MODULES.update('aporte_brasil/portfolio/rebalance/%s.py'%m for m in ['__init__', 'model', 'config', 'costs', 'taxes', 'returns', 'portfolio', 'risk', 'objective', 'rules', 'search', 'report', 'adapter'])
+MODULES.update('aporte_brasil/portfolio/rebalance/%s.py'%m for m in ['__init__', 'model', 'config', 'costs', 'taxes', 'returns', 'portfolio', 'risk', 'objective', 'rules', 'search', 'modes', 'report', 'adapter'])
 # Arquivos extras permitidos (caminhos exatos, sem curingas).
 EXTRA_FILES={'tests/fixtures/rebalance_snapshot.json','docs/superpowers/specs/2026-11-28-rebalance-search-design.md','docs/superpowers/plans/2026-11-28-rebalance-search.md'}
 

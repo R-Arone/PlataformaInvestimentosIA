@@ -153,3 +153,16 @@ def _max_affordable(state, asset, route, cfg: Config) -> Decimal:
         else:
             hi = mid - 1
     return Decimal(lo) * unit
+
+
+def local_swap(state, cfg: Config, max_iter: int = 50):
+    """Troca local vende A / compra B (implementada em modes.py)."""
+    from . import modes
+    return modes.local_swap(state, cfg, max_iter)
+
+
+def run(snapshot, cfg: Config, mode: str, amount_cents: int = 0, asset_id: int | None = None,
+        quantity: Decimal | None = None, keep_cash: bool = False, allow_reallocation: bool = False) -> dict:
+    """Modos aporte, realocacao, venda_dirigida e resgate (implementados em modes.py)."""
+    from . import modes
+    return modes.run(snapshot, cfg, mode, amount_cents, asset_id, quantity, keep_cash, allow_reallocation)
