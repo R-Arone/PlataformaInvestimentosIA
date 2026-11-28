@@ -118,6 +118,48 @@ class RenderTests(unittest.TestCase):
         self.assertIn('falta de oportunidade', html)
         self.assertIn(DISCLAIMER, html)
 
+    def test_malformed_v1_reports_never_throw(self):
+        base = build()
+        shapes = [
+            {'version': 1, 'before': {'classes': [None]}, 'operations': [None]},
+            {'version': 1},
+            {'version': 1, 'operations': 'x', 'considered': 'x', 'swaps': 'x', 'warnings': 'x', 'thesis_sales': 'x'},
+            {'version': 1, 'before': 'x', 'after': 5, 'taxes': 'x', 'premises': [], 'cash': None, 'inputs': 3},
+            {'version': 1, 'operations': [{'side': 'buy', 'return_steps': {'steps': [None, 1]}}, 'x', 7],
+             'considered': [None, {'blocked': None}], 'swaps': [None, {'buys': [None]}],
+             'thesis_sales': [None, {'triggers': [None]}], 'warnings': [None, 1]},
+            {**base, 'before': {**base['before'], 'risk': [None, {'key': 'x', 'min': None, 'max': None}]}},
+            {**base, 'after': {'classes': [], 'regions': [], 'risk': []}},
+        ]
+        for rep in shapes:
+            html = self.render(rep)
+            self.assertIsInstance(html, str)
+            self.assertTrue(html)
+        # linhas nulas sao ignoradas (nao caem no aviso de invalido)
+        self.assertIn('id="rb-chart-weights"', self.render(shapes[0]))
+
+    def test_truly_empty_report_shows_empty_states(self):
+        html = self.render({'version': 1, 'operations': [], 'considered': []})
+        for cid in CHARTS:
+            self.assertIn(f'id="{cid}"', html)
+        self.assertIn('Sem fluxo', html)
+        self.assertIn('Sem operações para decompor', html)
+        self.assertIn('Nenhum ativo foi considerado', html)
+        self.assertIn(DISCLAIMER, html)
+
+    def test_key_driven_values_appear(self):
+        rep = build('realocacao', 0, snapshot=overvalued())
+        html = self.render(rep)
+        for op in rep['operations']:
+            self.assertIn(op['ticker'], html)
+        self.assertIn('R$ 20.000,00', html)  # limite de isencao
+        self.assertIn('Isenção ' + 'R$ 20.000,00', html)
+
+    def test_route_colors_have_distinct_patterns(self):
+        css = (ROOT / 'static' / 'style.css').read_text(encoding='utf-8')
+        for n in (1, 2, 3, 4):
+            self.assertRegex(css, rf'\.rb-f{n}\{{[^}}]*stroke-dasharray')
+
     def test_rejects_unknown_version(self):
         html = self.render({'version': 2})
         self.assertIn('inválido', html)

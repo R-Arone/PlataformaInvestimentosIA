@@ -23,6 +23,7 @@
   const routeLabel = (r, p) => (ROUTE_LABEL[r] || r || '') + (p ? ' · ' + String(p).toUpperCase() : '');
   const routeIndex = r => { const i = ROUTES.indexOf(r); return i < 0 ? ROUTES.length : i; };
   const arr = v => (Array.isArray(v) ? v : []);
+  const objs = v => arr(v).filter(x => x !== null && typeof x === 'object');
   const clip = (s, n) => (String(s).length > n ? String(s).slice(0, n - 1) + '…' : String(s));
 
   const svg = (id, w, h, label, body) =>
@@ -34,9 +35,9 @@
     const id = 'rb-chart-weights', label = 'Pesos antes e depois por classe, região e risco';
     const b = r.before || {}, a = r.after || {};
     const sections = [
-      ['Classes', arr(b.classes), arr(a.classes), x => x.label || x.key, x => [x.target - x.band, x.target + x.band, x.target]],
-      ['Regiões', arr(b.regions), arr(a.regions), x => REGION_LABEL[x.key] || x.key, x => [x.target - x.band, x.target + x.band, x.target]],
-      ['Risco', arr(b.risk), arr(a.risk), x => RISK_LABEL[x.key] || x.key, x => (x.min === null && x.max === null ? null : [x.min ?? 0, x.max ?? 100, null])],
+      ['Classes', objs(b.classes), objs(a.classes), x => x.label || x.key, x => [x.target - x.band, x.target + x.band, x.target]],
+      ['Regiões', objs(b.regions), objs(a.regions), x => REGION_LABEL[x.key] || x.key, x => [x.target - x.band, x.target + x.band, x.target]],
+      ['Risco', objs(b.risk), objs(a.risk), x => RISK_LABEL[x.key] || x.key, x => (x.min == null && x.max == null ? null : [x.min ?? 0, x.max ?? 100, null])],
     ];
     const X0 = 170, W = 520, ROW = 30, HEAD = 26;
     let y = 24, body = '';
@@ -45,7 +46,7 @@
       body += `<text x="0" y="${y}" class="rb-t-head">${esc(title)}</text>`;
       y += HEAD - 8;
       before.forEach((row, i) => {
-        const aft = after[i] || row, bd = band(row), wb = Math.max(0, Math.min(100, num(row.weight))), wa = Math.max(0, Math.min(100, num(aft.weight)));
+        const aft = after.find(x => x.key === row.key) || row, bd = band(row), wb = Math.max(0, Math.min(100, num(row.weight))), wa = Math.max(0, Math.min(100, num(aft.weight)));
         if (bd) {
           const lo = Math.max(0, bd[0]), hi = Math.min(100, bd[1]);
           body += `<rect x="${X0 + lo * W / 100}" y="${y - 2}" width="${Math.max(1, (hi - lo) * W / 100)}" height="${ROW - 4}" class="rb-band"><title>Banda ${pct(lo, 0)} a ${pct(hi, 0)}</title></rect>`;
@@ -67,7 +68,7 @@
   // 2. Fluxo do dinheiro: vendas/aporte -> compras, uma cor por rota de compra.
   function chartFlow(r) {
     const id = 'rb-chart-flow', label = 'Fluxo do dinheiro: vendas e aporte para compras';
-    const ops = arr(r.operations), buys = ops.filter(o => o.side === 'buy'), sells = ops.filter(o => o.side === 'sell');
+    const ops = objs(r.operations), buys = ops.filter(o => o.side === 'buy'), sells = ops.filter(o => o.side === 'sell');
     if (!buys.length && !sells.length) return empty(id, label, 'Sem fluxo: nenhuma operação.');
     const fresh = r.mode === 'aporte' ? num(r.inputs && r.inputs.amount_cents) : 0;
     const src = [...(fresh > 0 ? [{ name: 'Aporte novo', v: fresh }] : []), ...sells.map(o => ({ name: o.ticker, v: num(o.gross) }))];
@@ -100,13 +101,13 @@
   function chartWaterfall(r) {
     const id = 'rb-chart-waterfall', label = 'Cascata do retorno esperado por operação';
     const H = num(r.premises && r.premises.horizon_years) || 5;
-    const all = arr(r.operations).filter(o => o.return_steps && Array.isArray(o.return_steps.steps));
+    const all = objs(r.operations).filter(o => o.return_steps && Array.isArray(o.return_steps.steps));
     if (!all.length) return empty(id, label, 'Sem operações para decompor o retorno esperado.');
     const ops = [...all].sort((a, b) => num(b.gross) - num(a.gross)).slice(0, 8);
     const lanes = ops.map(o => {
       const rs = o.return_steps, g = num(o.gross) || 1;
       const costPp = (num(o.cost) + num(o.tax)) / g * 100 / H;
-      const segs = [{ n: 'Base', d: num(rs.base), base: true }, ...rs.steps.map(s => ({ n: s.label, d: num(s.pp) })), { n: 'Custos e IR (÷ horizonte)', d: -costPp }];
+      const segs = [{ n: 'Base', d: num(rs.base), base: true }, ...objs(rs.steps).map(s => ({ n: s.label, d: num(s.pp) })), { n: 'Custos e IR (÷ horizonte)', d: -costPp }];
       let cur = 0;
       segs.forEach(s => { s.from = s.base ? 0 : cur; s.to = s.from + s.d; cur = s.to; });
       return { o, segs, net: cur };
@@ -134,7 +135,7 @@
   // 4. Ranking de candidatos; bloqueados em cinza com o motivo no title.
   function chartRanking(r) {
     const id = 'rb-chart-ranking', label = 'Ranking dos ativos considerados';
-    const rows = arr(r.considered);
+    const rows = objs(r.considered);
     if (!rows.length) return empty(id, label, 'Nenhum ativo foi considerado.');
     const ok = rows.filter(x => !x.blocked).sort((a, b) => num(b.gain_per_real) - num(a.gain_per_real));
     const shown = [...ok, ...rows.filter(x => x.blocked)].slice(0, 20);
@@ -158,7 +159,7 @@
   // 5. Custos, IR e vendas do mes x isencao.
   function chartTaxes(r) {
     const id = 'rb-chart-taxes', label = 'Custos, IR e vendas do mês contra a isenção';
-    const t = r.taxes || {}, costs = arr(r.operations).reduce((s, o) => s + num(o.cost), 0), tax = num(t.total);
+    const t = r.taxes || {}, costs = objs(r.operations).reduce((s, o) => s + num(o.cost), 0), tax = num(t.total);
     const sales = num(t.month_sales_br_after), lim = num(t.exemption_limit) || 2000000;
     const X0 = 190, W = 480, top = Math.max(1, costs, tax), sc = v => Math.max(0, v) / top * W;
     let body = `<text x="${X0 - 8}" y="26" text-anchor="end" class="rb-t">IR total</text><rect x="${X0}" y="12" width="${Math.max(tax ? 1.5 : 0, sc(tax))}" height="18" class="rb-wf-down"><title>IR: ${esc(brl(tax))}</title></rect><text x="${X0 + sc(tax) + 6}" y="26" class="rb-t-small">${esc(brl(tax))}</text>`;
@@ -170,7 +171,7 @@
   }
 
   function opsTable(r) {
-    const ops = arr(r.operations);
+    const ops = objs(r.operations);
     if (!ops.length) return '<p class="rb-empty">Nenhuma operação nesta simulação.</p>';
     const rows = ops.map(o => {
       const im = o.reason && o.reason.imposto;
@@ -181,16 +182,16 @@
   }
 
   function swapsBlock(r) {
-    const sw = arr(r.swaps);
+    const sw = objs(r.swaps);
     if (!sw.length) return '';
     return `<h3 class="rb-sub">Trocas aceitas</h3><ul class="rb-list">${sw.map(s => {
-      const to = [...new Set(arr(s.buys).map(b => b.ticker))].map(esc).join(', ') || 'caixa';
+      const to = [...new Set(objs(s.buys).map(b => b.ticker))].map(esc).join(', ') || 'caixa';
       return `<li>Vender ${esc(s.sell && s.sell.ticker)} (${esc(brl(s.sell && s.sell.gross))}, IR ${esc(brl(s.sell && s.sell.tax))}) para comprar ${to} · custo total ${esc(brl(s.cost))} · retorno do custo em ${esc(years(s.breakeven_h))}</li>`;
     }).join('')}</ul>`;
   }
 
   function thesisBlock(r) {
-    const t = arr(r.thesis_sales);
+    const t = objs(r.thesis_sales);
     return `<h3 class="rb-sub">Candidatos a venda por tese</h3>` + (t.length
       ? `<ul class="rb-list">${t.map(x => `<li><b>${esc(x.ticker)}</b>: ${arr(x.triggers).map(esc).join(', ')} <small>(${esc(x.reason)})</small></li>`).join('')}</ul>`
       : '<p class="rb-empty">Nenhum ativo da carteira acionou gatilho de tese.</p>');
@@ -204,14 +205,17 @@
 
   function summary(r) {
     const b = r.before || {}, a = r.after || {};
-    return `<div class="rb-cards"><div class="rb-card"><span>Modo</span><b>${esc(MODE_LABEL[r.mode] || r.mode)}</b><small>perfil ${esc(r.profile)}</small></div><div class="rb-card"><span>Retorno esperado</span><b>${esc(pct(b.expected_return_pct, 2))} → ${esc(pct(a.expected_return_pct, 2))}</b><small>ao ano, antes → depois</small></div><div class="rb-card"><span>Patrimônio</span><b>${esc(brl(b.total))} → ${esc(brl(a.total))}</b><small>inclui o caixa</small></div><div class="rb-card"><span>IR e custos</span><b>${esc(brl(num(r.taxes && r.taxes.total) + arr(r.operations).reduce((s, o) => s + num(o.cost), 0)))}</b><small>estimativa</small></div></div>`;
+    return `<div class="rb-cards"><div class="rb-card"><span>Modo</span><b>${esc(MODE_LABEL[r.mode] || r.mode)}</b><small>perfil ${esc(r.profile)}</small></div><div class="rb-card"><span>Retorno esperado</span><b>${esc(pct(b.expected_return_pct, 2))} → ${esc(pct(a.expected_return_pct, 2))}</b><small>ao ano, antes → depois</small></div><div class="rb-card"><span>Patrimônio</span><b>${esc(brl(b.total))} → ${esc(brl(a.total))}</b><small>inclui o caixa</small></div><div class="rb-card"><span>IR e custos</span><b>${esc(brl(num(r.taxes && r.taxes.total) + objs(r.operations).reduce((s, o) => s + num(o.cost), 0)))}</b><small>estimativa</small></div></div>`;
   }
 
+  const INVALID = '<p class="rb-warn" role="alert">Relatório inválido ou de versão não suportada.</p>';
   function rebalanceHTML(report) {
-    if (!report || typeof report !== 'object' || report.version !== 1) {
-      return '<p class="rb-warn" role="alert">Relatório inválido ou de versão não suportada.</p>';
-    }
-    const r = report, warn = arr(r.warnings);
+    if (!report || typeof report !== 'object' || report.version !== 1) return INVALID;
+    try { return renderReport(report); } catch (e) { return INVALID; }
+  }
+
+  function renderReport(r) {
+    const warn = arr(r.warnings);
     return `<div class="rb-report">${summary(r)}`
       + (warn.length ? `<div class="rb-warn" role="note"><b>Avisos</b><ul>${warn.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '')
       + `<h3 class="rb-sub">Pesos antes e depois</h3>${chartWeights(r)}`
@@ -245,7 +249,7 @@
 <div id="rb-result" aria-live="polite">${report ? rebalanceHTML(report) : ''}</div></details>`;
     }
 
-    function show(rep) { report = rep; error = ''; const out = q('#rb-result'); if (out) out.innerHTML = rebalanceHTML(rep); const e = q('#rb-error'); if (e) e.style.display = 'none'; }
+    function show(rep) { const html = rebalanceHTML(rep); if (html === INVALID) throw new Error('Relatório inválido ou de versão não suportada.'); report = rep; error = ''; const out = q('#rb-result'); if (out) out.innerHTML = html; const e = q('#rb-error'); if (e) e.style.display = 'none'; }
     function fail(msg) { error = msg; const e = q('#rb-error'); if (e) { e.textContent = msg; e.style.display = 'block'; } }
 
     async function submit(f) {
