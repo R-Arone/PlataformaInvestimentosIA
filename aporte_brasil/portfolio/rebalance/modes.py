@@ -37,13 +37,13 @@ def _positions(state, cfg: Config, recent: bool = False):
     return sorted(out, key=lambda p: (p[0].ticker, p[1], p[2] or ''))
 
 
-def _chunk(asset, route_key: str, held: Decimal, value_cents: int, rounding=ROUND_DOWN) -> Decimal:
+def _chunk(asset, route_key: str, held: Decimal, value_cents: int, rounding=ROUND_DOWN, platform=None) -> Decimal:
     """Quantidade para vender ~value_cents, limitada a `held`.
 
     Unidades inteiras (teto, min. 1) na B3/BDR; 6 casas nas demais, com `rounding`
     (ROUND_DOWN na troca, R21; ROUND_UP no resgate, para nunca ficar 1 centavo abaixo).
     """
-    price = portfolio.route_of(asset, route_key).price_cents
+    price = portfolio.route_of(asset, route_key, platform).price_cents
     if route_key in search._WHOLE_UNIT_ROUTES:
         return min(held, Decimal(max(1, -(-value_cents // price))))
     return min(held, (Decimal(value_cents) / Decimal(price)).quantize(_Q6, rounding=rounding))
@@ -72,7 +72,7 @@ def _op_row(state, op, with_tax: bool) -> dict:
 def _trial(state, base: dict, guard_floor: int, position, cfg: Config):
     """Avalia vender um bloco de `position` e comprar com o dinheiro. Devolve (troca, motivo)."""
     asset, rk, plat, held = position
-    qty = _chunk(asset, rk, held, cfg.sell_chunk_cents)
+    qty = _chunk(asset, rk, held, cfg.sell_chunk_cents, platform=plat)
     if qty <= 0:
         return None, TINY_CHUNK
     sold = portfolio.sell(state, asset.id, rk, plat, qty, cfg)
@@ -190,7 +190,7 @@ def _directed_sale(state, cfg: Config, asset_id: int, quantity, amount_cents: in
         if left <= 0:
             break
         have = state.holdings[(asset_id, rk, plat)][0]
-        qty = _chunk(asset, rk, have, left, ROUND_UP)
+        qty = _chunk(asset, rk, have, left, ROUND_UP, plat)
         state = _sell_tagged(state, asset_id, rk, plat, qty, cfg)
         left -= state.ops[-1].gross_cents
     return state
@@ -231,7 +231,7 @@ def _withdraw(state, cfg: Config, amount_cents: int):
         base = objective.score(state, cfg)['total']
         best = None
         for asset, rk, plat, held in positions:
-            qty = _chunk(asset, rk, held, min(cfg.sell_chunk_cents, need), ROUND_UP)
+            qty = _chunk(asset, rk, held, min(cfg.sell_chunk_cents, need), ROUND_UP, plat)
             if qty <= 0:
                 continue
             after = portfolio.sell(state, asset.id, rk, plat, qty, cfg)

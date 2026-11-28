@@ -146,6 +146,18 @@ class SnapshotTests(unittest.TestCase):
         local.data['fixed'][0]['balance_date'] = (DAY - timedelta(days=10)).isoformat()
         self.assertEqual(by_ticker(adapter.snapshot_from_app(local, {'amount': 1000}))['CDB01'].routes[0].quote_age_days, 10)
 
+    def test_fixed_income_without_balance_date(self):
+        offer = dict(id=2, name='CDB02', type='CDB', balance=0, indexer='CDI', rate=110, tax=15, fee=0, metadata={})
+        stale = dict(id=3, name='LCI03', type='LCI', balance=2000.0, indexer='CDI', rate=95, tax=0, fee=0, metadata={})
+        local = local_app()
+        local.data['fixed'] += [offer, stale]
+        s, warnings = adapter._snapshot(local, adapter._inputs(local, {'amount': 1000}))
+        a = by_ticker(s)
+        self.assertEqual((a['CDB02'].positions, a['CDB02'].routes[0].quote_age_days), ((), 0))
+        self.assertEqual(a['LCI03'].routes[0].quote_age_days, adapter.STALE_DAYS)
+        self.assertTrue(any(w.startswith('LCI03:') and 'sem data' in w for w in warnings))
+        self.assertFalse(any(w.startswith('CDB02:') and 'sem data' in w for w in warnings))
+
     def test_europe_scope_counts_as_global(self):
         local = local_app()
         local.data['assets'][2]['exposure']['scope'] = 'EU'

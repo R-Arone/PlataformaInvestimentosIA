@@ -326,16 +326,22 @@ def _fixed_asset(app, f, classes, macros, rf_ref, used, warnings) -> Asset:
         rate = rf_ref
     balance = f.get('balance') or 0
     positions = (Position(route_key, None, _quantity(balance), 100, None),) if balance > 0 else ()
+    age = _balance_age(app, f, balance)
+    if positions and age == STALE_DAYS:
+        warnings.append(f'{ticker}: saldo sem data válida; compra bloqueada até atualizar o extrato.')
     return Asset(
         id=-f['id'], ticker=ticker, issuer=f.get('issuer') or f.get('institution') or name,
         asset_class=classes.get('fixed:' + str(f['id']), 'rf'), region='BR', sector=typ, product=typ,
-        routes=(Route(route_key, None, 100, True, _balance_age(app, f)),), positions=positions,
+        routes=(Route(route_key, None, 100, True, age),), positions=positions,
         quality=None, discount=None,
         critical_fail=False, bayes_pp=None, scenario_pp={}, volatility=None, fixed_rate_real=rate, is_cash=selic)
 
 
-def _balance_age(app, f) -> int:
+def _balance_age(app, f, balance) -> int:
+    """R32: oferta sem saldo e sem data é comprável (0); saldo sem data válida fica bloqueado."""
     day = _day(f.get('balance_date'))
+    if day is None and balance <= 0:
+        return 0
     days = (app.today() - day).days if day else STALE_DAYS
     return days if days >= 0 else STALE_DAYS
 
