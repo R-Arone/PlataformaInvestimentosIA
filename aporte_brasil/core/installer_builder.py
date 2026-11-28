@@ -27,7 +27,7 @@ STATIC = (
     'decisions.js', 'developments.js', 'expanded.js', 'exposures.js', 'factor-analysis.js', 'favicon.svg',
     'fii-research.js', 'fixed-income.js', 'index.html', 'insights.js', 'installer.js', 'intelligence.js',
     'international.js', 'investment-context.js', 'long-term.js', 'mobile.css', 'models.js', 'multiples.js',
-    'navigation.js', 'planning.js', 'positions.js', 'price-context.js', 'quality.js', 'research-dashboard.js',
+    'navigation.js', 'planning.js', 'portfolio-evolution.js', 'positions.js', 'price-context.js', 'quality.js', 'research-dashboard.js',
     'research.js', 'retirement.js', 'security.js', 'signals.js', 'stocks.js', 'style.css', 'tesouro.js',
     'themes.css', 'themes.js', 'us.js', 'valuation-choice.js',
 )

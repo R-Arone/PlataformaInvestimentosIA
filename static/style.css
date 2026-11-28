@@ -8,6 +8,55 @@ progress.bar{width:100%;display:block;border:0;appearance:none}progress.bar::-we
 /* Context and reference screens */
 .benchmark-banner{display:flex;justify-content:space-between;gap:24px;align-items:center;border-left:4px solid var(--tone-007c57,#007c57)}
 .benchmark-banner p{max-width:680px}.news-item{padding:16px 0;border-bottom:1px solid #e3eaf1}.news-item a{font-weight:600;line-height:1.5;display:block}.news-item small{display:block;margin-top:6px;color:#60748a}.tax-table td{white-space:normal;min-width:190px;vertical-align:top;line-height:1.5}.tax-table td:nth-child(2){min-width:290px}.tax-table td:nth-child(3){min-width:320px}
+
+.portfolio-evolution { min-width: 0; }
+.portfolio-filters { display: grid; grid-template-columns: 1fr .7fr 1.3fr; gap: 12px; margin-bottom: 16px; }
+.portfolio-filters .field { min-width: 0; margin: 0; }
+.portfolio-filters select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.portfolio-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px; }
+.portfolio-metrics > div { background: var(--surf2,#f7fafc); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.portfolio-metrics small, .portfolio-position small { display: block; color: var(--muted); line-height: 1.35; }
+.portfolio-metrics b, .portfolio-position strong { display: block; margin: .2rem 0; font-size: 1.03rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.portfolio-chart-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 6px; }
+.portfolio-chart-tabs .button { padding: 7px 12px; }
+.portfolio-chart-tabs [aria-pressed=true] { outline: 1px solid var(--green); color: var(--green); background: var(--surf2,#f7fafc); }
+.portfolio-chart { --portfolio-primary: var(--green); --portfolio-reference: var(--tone-4777ba,#4777ba); --portfolio-opening: var(--amber); min-width: 0; }
+:root[data-theme="escuro"] .portfolio-chart, :root[data-theme="oled"] .portfolio-chart { --portfolio-reference: #92b8f4; }
+.portfolio-chart svg { width: 100%; height: auto; display: block; }
+.portfolio-chart svg text { font-family: inherit; font-size: 11px; fill: var(--muted); }
+.portfolio-gridline { stroke: var(--line); }
+.portfolio-chart-guide { stroke: var(--muted); opacity: .5; stroke-dasharray: 3 3; }
+.portfolio-stroke-main, .portfolio-stroke-reference { fill: none; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
+.portfolio-stroke-main { stroke: var(--portfolio-primary); }
+.portfolio-stroke-reference { stroke: var(--portfolio-reference); stroke-dasharray: 5 3; }
+.portfolio-fill-main { fill: var(--portfolio-primary); }
+.portfolio-fill-reference { fill: var(--portfolio-reference); }
+.portfolio-fill-opening { fill: var(--portfolio-opening); }
+.portfolio-chart-picker { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .82rem; }
+.portfolio-chart-picker input { accent-color: var(--green); padding: 0; min-width: 0; width: auto; flex: 1; }
+.portfolio-chart-readout { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; margin-top: 6px; font-size: .86rem; }
+.portfolio-chart-readout i { display: inline-block; width: .55em; height: .55em; margin-right: .35rem; border-radius: 50%; vertical-align: .08em; }
+.portfolio-swatch-main { background: var(--portfolio-primary); }
+.portfolio-swatch-reference { background: var(--portfolio-reference); }
+.portfolio-swatch-opening { background: var(--portfolio-opening); }
+.portfolio-method { margin-top: 10px; font-size: .88rem; }
+.portfolio-method summary, .portfolio-position summary { cursor: pointer; }
+.portfolio-position { display: grid; grid-template-columns: minmax(0,1.5fr) repeat(2,minmax(0,1fr)); gap: 10px 16px; align-items: start; padding: 13px 0; border-bottom: 1px solid var(--line); }
+.portfolio-position:last-child { border-bottom: 0; }
+.portfolio-position-name, .portfolio-position-details { overflow-wrap: anywhere; }
+.portfolio-position > details { grid-column: 1 / -1; color: var(--muted); font-size: .86rem; }
+.portfolio-position-details { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(160px,100%),1fr)); gap: 12px; margin-top: 8px; padding: 12px; background: var(--surf2,#f7fafc); border-radius: 8px; color: var(--ink); }
+
+@media (max-width: 850px) {
+ .portfolio-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 560px) {
+ .portfolio-filters { grid-template-columns: minmax(0,1.15fr) minmax(0,1fr); }
+ .portfolio-filters .field:last-child { grid-column: 1 / -1; }
+ .portfolio-position { grid-template-columns: repeat(2,minmax(0,1fr)); }
+ .portfolio-position-name { grid-column: 1 / -1; }
+ .portfolio-chart-tabs .button { padding: 7px 9px; }
+}
 @media(max-width:1000px){.benchmark-banner{display:block}.benchmark-banner .actions{margin-top:16px}}
 .asset-controls{display:flex;gap:6px;margin:6px 0}.asset-controls .button{font-size:12px;padding:4px 7px}.sector-asset{gap:14px}
 /* Research review and valuation panels. */

@@ -44,6 +44,7 @@ from aporte_brasil.core import history_cache
 from aporte_brasil.company import multiple_history
 from aporte_brasil.market import price_context
 from aporte_brasil.portfolio import asset_correlation
+from aporte_brasil.portfolio import evolution
 from aporte_brasil.market import benchmark_prices
 from aporte_brasil.portfolio import fixed_income
 from aporte_brasil.portfolio import portfolio_strategy
@@ -205,6 +206,7 @@ def init_db():
             for name, declaration in fields.items():
                 if name not in present:
                     c.execute('ALTER TABLE '+table+' ADD COLUMN '+name+' '+declaration)
+        evolution.init(c)
         bootstrap = ROOT / 'data' / 'catalog-bootstrap.json'
         if not c.execute('SELECT 1 FROM catalog LIMIT 1').fetchone() and bootstrap.exists():
             try:
@@ -565,6 +567,7 @@ def state():
                 'us_market':us_state,
                 'allocation':portfolio_strategy.allocation(assets,fixed,public_cfg,age),
                 'allocation_classes':portfolio_strategy.CLASSES,
+                'portfolio_evolution':evolution.options(),
                 'import_receipts':read_cache(c,'import_receipts',[])[-50:][::-1],
                 'history_storage_bytes':c.execute("SELECT COALESCE(SUM(LENGTH(CAST(data AS BLOB))),0) FROM snapshots WHERE kind='history'").fetchone()[0],
                 'archived_assets':[dict(r) for r in c.execute('SELECT id,ticker,name,sector,asset_type FROM assets WHERE archived=1 ORDER BY ticker')],
@@ -1198,7 +1201,7 @@ def projection(d):
 
 
 def export_data(c):
-    tables = {t: [dict(r) for r in c.execute('SELECT * FROM ' + t)] for t in ('assets', 'trades', 'snapshots', 'fixed', 'macro', 'imported_rows', 'income', 'corporate_events')}
+    tables = {t: [dict(r) for r in c.execute('SELECT * FROM ' + t)] for t in ('assets', 'trades', 'snapshots', 'fixed', 'macro', 'imported_rows', 'income', 'corporate_events', 'portfolio_fixed_marks')}
     tables['settings'] = [dict(r) for r in c.execute("SELECT * FROM settings WHERE key != 'brapi_token'")]
     tables['sentiment'] = [dict(r) for r in c.execute('SELECT * FROM sentiment')]
     entities={'asset:'+a['ticker'] for a in tables['assets']}|{'fund:'+str(f['id']) for f in tables['fixed'] if investment_exposure.is_fund(f)}
@@ -1408,6 +1411,7 @@ def restore(c, d):
                 raise ValueError('Estrutura do backup não compatível.')
             c.execute('INSERT INTO ' + table + ' (' + ','.join(columns) + ') VALUES (' + ','.join('?' for _ in columns) + ')',
                       [row[col] for col in columns])
+    evolution.restore_marks(sys.modules[__name__], c, tables.get('portfolio_fixed_marks', []))
     write_cache(c,'research_reports',reports);write_cache(c,'valuation_cases',cases);write_cache(c,'import_receipts',receipts)
     write_cache(c,'news_scenarios',scenarios)
     write_cache(c,'ai_scenarios',ai_scenarios)
@@ -1824,6 +1828,13 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith('/api/') and not self.authenticated():return self.respond({'error':'Desbloqueie sua carteira com a senha local.','code':'locked'},401)
         if path == '/api/state':
             return self.respond(state())
+        if path == '/api/portfolio/evolution':
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query, keep_blank_values=True)
+            try:
+                return self.respond(evolution.report(sys.modules[__name__], query.get('class', ['all'])[0],
+                                                     query.get('period', ['1y'])[0], query.get('benchmark', [None])[0]))
+            except ValueError as exc:
+                return self.respond({'error': str(exc)}, 400)
         if path == '/api/ai/job':
             return self.respond(market_ai.job_state())
         if path == '/api/signals/job':
@@ -1911,6 +1922,7 @@ class Handler(BaseHTTPRequestHandler):
                  '/b3-notes.js': ('b3-notes.js', 'application/javascript'),
                  '/b3-pluggy.js': ('b3-pluggy.js', 'application/javascript'),
                  '/positions.js': ('positions.js', 'application/javascript'),
+                 '/portfolio-evolution.js': ('portfolio-evolution.js', 'application/javascript'),
                  '/signals.js': ('signals.js', 'application/javascript'),
                  '/models.js': ('models.js', 'application/javascript'),
                  '/us.js': ('us.js', 'application/javascript'),
@@ -2025,6 +2037,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(fixed_income.analyze(d, today()))
             if path == '/api/prices/benchmarks':
                 return self.respond(benchmark_prices.fetch(sys.modules[__name__], d.get('force') is True))
+            if path == '/api/portfolio/evolution/refresh':
+                return self.respond(evolution.refresh(sys.modules[__name__], d.get('class', 'all')))
             if path == '/api/fx':
                 return self.respond(fx_projection(d, number))
             if path == '/api/catalog/refresh':

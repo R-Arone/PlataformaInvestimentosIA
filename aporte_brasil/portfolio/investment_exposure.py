@@ -62,6 +62,16 @@ for row in (
     row['asof']='2026-10-21'
     row['themes']=['debentures','private_credit'] if row['ticker']=='DEBB11' else ['bitcoin','treasury_selic','inflation_bonds']
     CATALOG[row['ticker']]=row
+for row in (
+    entry('MUND11', 'Investo FTSE Global All Cap', 'etf', 'B3', 'GLOBAL', [], 'broad',
+          'FTSE Global All Cap · VALU', 'https://www.investoetf.com/etf/mund11/'),
+    entry('IVWO11', 'Investo FTSE Emerging Markets', 'etf', 'B3', 'EM', [], 'broad',
+          'FTSE Emerging Markets All Cap China A Inclusion · VWO', 'https://www.investoetf.com/etf/ivwo11/'),
+):
+    row['asof'] = '2026-11-28'
+    if row['ticker'] == 'MUND11':
+        row['themes'] = ['global_equity']
+    CATALOG[row['ticker']] = row
 META_KEYS = {'scope', 'profiles', 'focus', 'benchmark', 'source_url', 'asof', 'composition_url', 'analysis_url'}
 
 def meta_fields(d):
