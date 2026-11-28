@@ -55,11 +55,14 @@ def _base(asset: Asset, snapshot: Snapshot, cfg: Config) -> float | None:
     return None
 
 
+_SCENARIO_LABELS = {'pessimistic': 'pessimista', 'optimistic': 'otimista', 'base': 'base'}
+
+
 def _scenario(asset: Asset, snapshot: Snapshot, scenario: str | None) -> tuple[float, str]:
     if scenario is None:
         pp = sum(p * asset.scenario_pp.get(s, 0.0) for s, p in snapshot.scenario_probs.items())
         return pp, 'Cenários da IA'
-    label = 'Cenário pessimista' if scenario == 'pessimistic' else f'Cenário {scenario}'
+    label = f'Cenário {_SCENARIO_LABELS.get(scenario, scenario)}'
     return asset.scenario_pp.get(scenario, 0.0), label
 
 
@@ -71,7 +74,7 @@ def expected(asset: Asset, snapshot: Snapshot, cfg: Config, scenario: str | None
     total = base
     for adjust in (*ADJUSTERS, lambda a, s, c: _scenario(a, s, scenario)):
         pp, label = adjust(asset, snapshot, cfg)
-        if pp != 0:
+        if abs(pp) > 1e-12:
             steps.append({'label': label, 'pp': pp})
             total += pp
     return {'base': base, 'steps': steps, 'total': total}

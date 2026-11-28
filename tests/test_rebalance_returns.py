@@ -79,7 +79,20 @@ class RebalanceReturnsTests(unittest.TestCase):
         for scen in (None, 'pessimistic'):
             r = returns.expected(a, s, cfg, scen)
             self.assertAlmostEqual(r['base'] + sum(x['pp'] for x in r['steps']), r['total'])
-            self.assertTrue(all(x['pp'] != 0 for x in r['steps']))
+            self.assertTrue(all(abs(x['pp']) > 1e-12 for x in r['steps']))
+
+    def test_step_labels(self):
+        s = rebalance_fixtures.snapshot(scenario_probs={'base': .5, 'pessimistic': .5})
+        a = asset(discount=-20, scenario_pp={'pessimistic': -4, 'weird': 1})
+        self.assertEqual([x['label'] for x in returns.expected(a, s, cfg)['steps']],
+                         ['Sobrevalorização', 'Cenários da IA'])
+        self.assertIn('Desconto', [x['label'] for x in returns.expected(asset(discount=10), s, cfg)['steps']])
+        labels = {k: returns.expected(a, s, cfg, k)['steps'][-1]['label']
+                  for k in ('pessimistic', 'weird')}
+        self.assertEqual(labels, {'pessimistic': 'Cenário pessimista', 'weird': 'Cenário weird'})
+        b = asset(scenario_pp={'optimistic': 3, 'base': 1})
+        self.assertEqual(returns.expected(b, s, cfg, 'optimistic')['steps'][-1]['label'], 'Cenário otimista')
+        self.assertEqual(returns.expected(b, s, cfg, 'base')['steps'][-1]['label'], 'Cenário base')
 
     def test_adjusters_use_config(self):
         c = config.load(overrides={'quality_max_pp': 1.0, 'critical_pp': 3.0})

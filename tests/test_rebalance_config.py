@@ -18,6 +18,11 @@ class RebalanceConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Horizonte'): config.load(overrides={'horizon_years': 0})
         with self.assertRaisesRegex(ValueError, 'Perfil'): config.load('nao-existe')
 
+    def test_rejects_zero_discount_scales(self):
+        for n in ('discount_full_below_pct', 'overvalued_full_above_pct'):
+            with self.assertRaisesRegex(ValueError, 'maior que zero'):
+                config.load(overrides={n: 0})
+
     def test_snapshot_json_roundtrip(self):
         s = rebalance_fixtures.snapshot()
         self.assertEqual(model.snapshot_from_json(json.loads(json.dumps(model.snapshot_to_json(s)))), s)
@@ -48,11 +53,11 @@ class RebalanceConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Percentual'): config.load(overrides={'iof_pct': 101})
 
     def test_fixture_shape_and_stale(self):
-        s = rebalance_fixtures.snapshot(stale=('EXT01',), changes={'FII01': {'quality': 0.9}}, asset_limit_pct=25.0)
+        s = rebalance_fixtures.snapshot(stale=('EXT01',), changes={'FII01': {'quality': 90}}, asset_limit_pct=25.0)
         by = {a.ticker: a for a in s.assets}
         self.assertEqual(len(s.assets), 9); self.assertTrue(by['TESOURO-SELIC'].is_cash)
         self.assertTrue(all(r.quote_age_days == 10 for r in by['EXT01'].routes))
-        self.assertEqual(by['FII01'].quality, 0.9); self.assertEqual(s.asset_limit_pct, 25.0)
+        self.assertEqual(by['FII01'].quality, 90); self.assertEqual(s.asset_limit_pct, 25.0)
 
 if __name__ == '__main__':
     unittest.main()

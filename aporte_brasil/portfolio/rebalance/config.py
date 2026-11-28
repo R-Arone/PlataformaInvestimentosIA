@@ -97,6 +97,9 @@ def _validate(c: Config):
         v = getattr(c, n)
         if not _num(v) or v < 0:
             raise ValueError(f'Valor não pode ser negativo: {n}.')
+    for n in ('discount_full_below_pct', 'overvalued_full_above_pct'):
+        if getattr(c, n) <= 0:
+            raise ValueError(f'Valor deve ser maior que zero: {n}.')
     if c.b3_step_units < 1:
         raise ValueError('Passo da B3 deve ser de ao menos 1 unidade.')
     for n in ('spread_pct',):
