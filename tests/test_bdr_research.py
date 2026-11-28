@@ -1,5 +1,6 @@
 """Linked issuer research never substitutes an underlying price for a BRL receipt."""
 import copy
+from datetime import datetime, timezone
 import json
 import shutil
 import subprocess
@@ -35,7 +36,10 @@ class BdrResearchTests(unittest.TestCase):
         aid=self.add(opening=dict(quantity=12,average=40,date=self.day,institution='Teste',confirmed=True))
         with app.connect() as c:app.add_snapshot(c,aid,'quote',dict(price=60),'Teste B3',self.day)
         before=self.asset(aid)
-        with patch.object(app,'request_json',return_value=chart()),patch.object(sf,'lookup',return_value=profile()),patch.object(sf,'fetch',return_value=financials()):
+        quote = chart()
+        stamp = quote['chart']['result'][0]['meta']['regularMarketTime']
+        quote_day = datetime.fromtimestamp(stamp, timezone.utc).date().isoformat()
+        with patch.object(app,'request_json',return_value=quote),patch.object(sf,'lookup',return_value=profile()),patch.object(sf,'fetch',return_value=financials(quote_day)):
             self.assertEqual(sf.refresh_asset(app,before,True),[])
         return aid,before
 

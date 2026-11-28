@@ -103,7 +103,7 @@ class MarketContextUiTests(unittest.TestCase):
         payload = {'root': str(ROOT), 'assets': assets, 'fixed': fixed, 'benchmark_info': {'retrieved_at': '2026-11-17T12:00:00+00:00', 'series': {
                        'ibov': {'label': 'Ibovespa', 'asof': TODAY.isoformat(), 'count': 399, 'source': 'Yahoo Finance · chart/^BVSP', 'source_url': 'https://finance.yahoo.com/quote/%5EBVSP/'}}},
                    'macro': {'cdi': {'value': 14.65, 'asof': '2026-11-14'}, 'selic': {'value': 14.75, 'asof': '2026-11-14'}, 'ipca': {'value': 4.5, 'asof': '2026-10-31'}}}
-        done = subprocess.run(['node', '-e', HARNESS], input=json.dumps(payload), capture_output=True, text=True, timeout=60)
+        done = subprocess.run(['node', '-e', HARNESS], input=json.dumps(payload), capture_output=True, encoding='utf-8', timeout=60)
         if done.returncode:
             raise RuntimeError(done.stderr)
         cls.out = json.loads(done.stdout)

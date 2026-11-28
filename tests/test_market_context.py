@@ -13,7 +13,7 @@ import tempfile
 import threading
 import unittest
 
-spec = importlib.util.spec_from_file_location('aporte', Path(__file__).absolute().parents[1] / 'app.py')
+spec = importlib.util.spec_from_file_location('aporte_market_context', Path(__file__).absolute().parents[1] / 'app.py')
 app = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = app
 spec.loader.exec_module(app)
