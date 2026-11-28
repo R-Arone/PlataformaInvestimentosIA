@@ -54,14 +54,18 @@ def snapshot(stale=(), changes=None, **fields):
                [_pos('b3', None, '200', 950, date(2025, 4, 4))],
                scenario_pp={'base': 9.0, 'pessimistic': -2.0}, volatility=12.0),
         _asset(SELIC, 'TESOURO-SELIC', 'Tesouro Nacional', 'rf', 'BR', 'Soberano', 'Tesouro',
-               [Route('treasury', None, 1, True, 0)],
-               [_pos('treasury', None, '30000', 1, date(2025, 1, 2))],
+               [Route('treasury', None, 1_500_000, True, 0)],
+               [_pos('treasury', None, '0.3', 1_400_000, date(2025, 1, 2))],
                fixed_rate_real=6.0, scenario_pp={'base': 6.0, 'pessimistic': 5.0}, is_cash=True),
         _asset(CDB01, 'CDB01', 'Banco Z', 'rf', 'BR', 'Financeiro', 'CDB',
                [Route('offer', None, 1, True, 0)],
                fixed_rate_real=7.0, scenario_pp={'base': 7.0, 'pessimistic': 6.0}),
     ]
     changes = changes or {}
+    known = {a.ticker for a in assets}
+    for t in (*changes, *stale):
+        if t not in known:
+            raise ValueError(f'Ticker desconhecido na fixture: {t}.')
     out = []
     for a in assets:
         if a.ticker in changes:

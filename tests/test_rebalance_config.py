@@ -22,6 +22,20 @@ class RebalanceConfigTests(unittest.TestCase):
         s = rebalance_fixtures.snapshot()
         self.assertEqual(model.snapshot_from_json(json.loads(json.dumps(model.snapshot_to_json(s)))), s)
 
+    def test_snapshot_json_roundtrip_with_none(self):
+        from dataclasses import replace
+        from datetime import date
+        s = rebalance_fixtures.snapshot(usd_brl=None)
+        a = s.assets[0]
+        a = replace(a, positions=(replace(a.positions[0], bought_at=None),))
+        s = replace(s, assets=(a, *s.assets[1:]))
+        back = model.snapshot_from_json(json.loads(json.dumps(model.snapshot_to_json(s))))
+        self.assertEqual(back, s); self.assertIsNone(back.usd_brl); self.assertIsNone(back.assets[0].positions[0].bought_at)
+
+    def test_fixture_rejects_unknown_ticker(self):
+        with self.assertRaises(ValueError): rebalance_fixtures.snapshot(changes={'NOPE': {'quality': 1}})
+        with self.assertRaises(ValueError): rebalance_fixtures.snapshot(stale=('NOPE',))
+
     def test_load_does_not_share_defaults(self):
         c = config.load(); c.premium_pp['national'] = 99; c.rule_modes['ClassBand'] = 'soft'
         d = config.load()
