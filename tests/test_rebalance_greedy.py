@@ -34,8 +34,12 @@ class GreedyTests(unittest.TestCase):
 
     def test_small_amount_goes_to_cash(self):
         s = snap({'T0013', 'T0023', 'ETFBR11', 'FII01', 'TESOURO-SELIC'})
-        st = search.greedy_buy(portfolio.initial(s, 30_000), CFG)[0]
+        st, ranking = search.greedy_buy(portfolio.initial(s, 30_000), CFG)
         self.assertEqual(st.ops, ())
+        self.assertTrue(ranking)
+        for row in ranking:
+            self.assertEqual(row['blocked'], search.BLOCK_CASH, row)
+            self.assertIsNone(row['gain_per_real'])
         st = search.fill_cash(st, CFG)
         self.assertEqual(st.ops[-1].reason['kind'], 'caixa_sem_oportunidade')
         self.assertEqual(st.ops[-1].asset_id, fx.SELIC)
@@ -62,11 +66,42 @@ class GreedyTests(unittest.TestCase):
         self.assertEqual(gains, sorted(gains, reverse=True))
 
     def test_rf_wins_on_merit_when_rate_high(self):
-        s = fx.snapshot(changes={'CDB01': {'fixed_rate_real': 12.0}},
-                        class_targets={'rf': 60.0, 'national': 15.0, 'international': 15.0, 'fii': 10.0,
-                                       'crypto': 0.0, 'other': 0.0})
-        st, _ = search.greedy_buy(portfolio.initial(s, 1_000_000), CFG)
-        self.assertEqual(st.ops[0].asset_id, fx.CDB01)
+        targets = {'rf': 60.0, 'national': 15.0, 'international': 15.0, 'fii': 10.0,
+                   'crypto': 0.0, 'other': 0.0}
+
+        def first_op(rate):
+            s = fx.snapshot(changes={'CDB01': {'fixed_rate_real': rate}}, class_targets=targets)
+            return search.greedy_buy(portfolio.initial(s, 1_000_000), CFG)[0].ops[0].asset_id
+
+        self.assertNotEqual(first_op(3.0), fx.CDB01)
+        self.assertEqual(first_op(12.0), fx.CDB01)
+
+    def test_unknown_region_etf_blocked_and_never_bought(self):
+        st, ranking = search.greedy_buy(portfolio.initial(fx.snapshot(), 1_000_000), CFG)
+        row = next(r for r in ranking if r['ticker'] == 'ETFXX11')
+        self.assertEqual(row['blocked'], search.BLOCK_REGION)
+        self.assertNotIn(fx.ETFXX11, {o.asset_id for o in st.ops})
+
+    def test_step_quantity_non_first_and_direct(self):
+        st = portfolio.initial(fx.snapshot(), 1_000_000)
+        t = portfolio.asset_of(st, fx.T0023)  # R$ 20 por unidade
+        st = portfolio.buy(st, fx.T0023, 'b3', None, Decimal(25), CFG)
+        self.assertEqual(search.step_quantity(st, t, t.routes[0], CFG), Decimal(5))  # ceil(10000/2000)
+        big = fx.snapshot(changes={'T0023': {'routes': (fx.Route('b3', None, 50000, False, 0),)}})
+        st2 = portfolio.buy(portfolio.initial(big, 1_000_000), fx.T0023, 'b3', None, Decimal(1), CFG)
+        t2 = portfolio.asset_of(st2, fx.T0023)
+        self.assertEqual(search.step_quantity(st2, t2, t2.routes[0], CFG), Decimal(1))  # b3_step_units
+        e = portfolio.asset_of(st, fx.EXT01)
+        direct = next(r for r in e.routes if r.key == 'direct')
+        self.assertEqual(search.step_quantity(st, e, direct, CFG), Decimal('1.000000'))  # 1a compra: min R$500
+        st3 = portfolio.buy(st, fx.EXT01, 'direct', 'inter', Decimal('0.2'), CFG)
+        self.assertEqual(search.step_quantity(st3, e, direct, CFG), Decimal('0.200000'))
+
+    def test_cash_label_after_first_buy(self):
+        s = snap({'T0023'})
+        st = portfolio.buy(portfolio.initial(s, 60_000), fx.T0023, 'b3', None, Decimal(25), CFG)
+        _, ranking = search.greedy_buy(st, CFG)
+        self.assertEqual(ranking[0]['blocked'], search.BLOCK_CASH_NEXT)
 
     def test_single_remittance_fixed_fee(self):
         cfg = config.load(overrides={'remittance_fixed_cents': {'inter': 5000, 'xp': 5000}})

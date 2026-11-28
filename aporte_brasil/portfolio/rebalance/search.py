@@ -11,6 +11,8 @@ _Q6 = Decimal('0.000001')
 BLOCK_QUOTE = 'Cotação ausente ou com mais de 7 dias'
 BLOCK_FX = 'Câmbio ausente para compra no exterior'
 BLOCK_CASH = 'Dinheiro insuficiente para o mínimo por ativo'
+BLOCK_CASH_NEXT = 'Dinheiro insuficiente para o próximo passo'
+BLOCK_REGION = 'Exposição a conferir: cadastre a composição antes de comprar'
 BLOCK_NO_GAIN = 'Sem ganho líquido'
 
 
@@ -39,25 +41,29 @@ def step_quantity(state, asset, route, cfg: Config) -> Decimal:
     return (Decimal(target) / Decimal(price)).quantize(_Q6, rounding=ROUND_UP if first else ROUND_DOWN)
 
 
-def _precheck(state, route, cfg: Config) -> str | None:
+def _precheck(state, asset, route, cfg: Config) -> str | None:
     if route.price_cents <= 0 or route.quote_age_days > cfg.max_quote_age_days:
         return BLOCK_QUOTE
+    # R20: exposicao regional desconhecida (ex.: 'a conferir') nao e comprável; segue vendável.
+    if asset.asset_class == 'international' and asset.region not in portfolio.REGIONS:
+        return BLOCK_REGION
     if route.key == 'direct' and state.snapshot.usd_brl is None:
         return BLOCK_FX
     return None
 
 
 def _evaluate(state, asset, route, cfg: Config, base_score: int) -> Move:
-    reason = _precheck(state, route, cfg)
+    reason = _precheck(state, asset, route, cfg)
     if reason:
         return Move(asset, route, None, None, None, reason)
+    cash_reason = BLOCK_CASH if _first_buy(state, asset.id) else BLOCK_CASH_NEXT
     qty = step_quantity(state, asset, route, cfg)
     if qty <= 0:
-        return Move(asset, route, None, None, None, BLOCK_CASH)
+        return Move(asset, route, None, None, None, cash_reason)
     after = portfolio.buy(state, asset.id, route.key, route.platform, qty, cfg)
     op = after.ops[-1]
     if after.cash_cents < 0:
-        return Move(asset, route, None, None, None, BLOCK_CASH)
+        return Move(asset, route, None, None, None, cash_reason)
     violations = rules.check(state, after, cfg)
     if violations:
         return Move(asset, route, None, None, None, f"Regra: {violations[0]['rule']}")
@@ -90,12 +96,7 @@ def _best(moves: list[Move]) -> Move | None:
     ok = [m for m in moves if m.blocked is None]
     if not ok:
         return None
-    return max(ok, key=lambda m: (m.gain, _neg(m.asset.ticker, m.route.key)))
-
-
-def _neg(ticker: str, route_key: str):
-    """Desempate deterministico: ticker/rota menores vencem no max()."""
-    return tuple(-ord(c) for c in f'{ticker}|{route_key}')
+    return min(ok, key=lambda m: (-m.gain, m.asset.ticker, m.route.key))
 
 
 def _ranking(moves: list[Move]) -> list[dict]:
