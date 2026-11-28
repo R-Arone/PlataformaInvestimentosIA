@@ -1,0 +1,77 @@
+"""Simulador de aporte/rebalanceamento pelo terminal (le um snapshot JSON, grava o relatorio)."""
+import argparse
+import json
+import sys
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from aporte_brasil.core import private_storage  # noqa: E402
+from aporte_brasil.portfolio.rebalance import config, model, report, search  # noqa: E402
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, f'Erro: argumentos inválidos ({message}).\n')
+
+
+def _parser():
+    p = _Parser(prog='rebalance_sim.py', description='Simula aporte e rebalanceamento.', add_help=False)
+    p.add_argument('-h', '--help', action='help', help='mostra esta ajuda')
+    p.add_argument('--snapshot', help='arquivo JSON do snapshot da carteira')
+    p.add_argument('--mode', default='aporte', help='aporte, realocacao, venda_dirigida ou resgate')
+    p.add_argument('--amount', default='0', help='valor em reais (aporte, resgate ou venda)')
+    p.add_argument('--profile', default='padrao', help='perfil de configuração (padrao, conservador)')
+    p.add_argument('--asset-id', help='id do ativo (venda dirigida)')
+    p.add_argument('--quantity', help='quantidade a vender (venda dirigida)')
+    p.add_argument('--keep-cash', action='store_true', help='não recomprar após a venda dirigida')
+    p.add_argument('--allow-reallocation', action='store_true', help='permite trocas no aporte')
+    p.add_argument('--out', help='arquivo de saída (padrão: pasta de dados privada)')
+    return p
+
+
+def _number(text, label):
+    try:
+        return Decimal(str(text).replace(',', '.'))
+    except InvalidOperation:
+        raise ValueError(f'{label} inválido: {text}.') from None
+
+
+def _run(args):
+    if not args.snapshot:
+        raise ValueError('Informe o arquivo do snapshot com --snapshot.')
+    try:
+        with open(args.snapshot, encoding='utf-8') as f:
+            snapshot = model.snapshot_from_json(json.load(f))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f'Não foi possível ler o snapshot: {exc}.') from None
+    cfg = config.load(args.profile)
+    amount = int((_number(args.amount, 'Valor') * 100).quantize(Decimal(1)))
+    asset_id = None if args.asset_id is None else int(_number(args.asset_id, 'Ativo'))
+    quantity = None if args.quantity is None else _number(args.quantity, 'Quantidade')
+    result = search.run(snapshot, cfg, args.mode, amount_cents=amount, asset_id=asset_id,
+                        quantity=quantity, keep_cash=args.keep_cash,
+                        allow_reallocation=args.allow_reallocation)
+    return report.build(snapshot, cfg, result, args.mode, args.profile)
+
+
+def main(argv=None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        rep = _run(args)
+    except ValueError as exc:
+        print(f'Erro: {exc}', file=sys.stderr)
+        return 2
+    out = Path(args.out) if args.out else (
+        private_storage.data_dir() / 'simulations' / f"rebalance-{datetime.now():%Y%m%d-%H%M%S}.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding='utf-8')
+    print(report.summary_text(rep))
+    print(f'\nRelatório salvo em: {out}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

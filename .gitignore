@@ -19,6 +19,7 @@ tests/release-*-audit.json
 *.xls
 *.csv
 *.json
+!tests/fixtures/rebalance_snapshot.json
 interface*.png
 interface*.jpg
 build/

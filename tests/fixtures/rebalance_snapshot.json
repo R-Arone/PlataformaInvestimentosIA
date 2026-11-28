@@ -1,0 +1,371 @@
+{
+  "today": "2026-11-28",
+  "assets": [
+    {
+      "id": 1,
+      "ticker": "T0013",
+      "issuer": "Emissor A",
+      "asset_class": "national",
+      "region": "BR",
+      "sector": "Energia",
+      "product": "Ação B3",
+      "routes": [
+        {
+          "key": "b3",
+          "platform": null,
+          "price_cents": 3000,
+          "fractional": false,
+          "quote_age_days": 0
+        }
+      ],
+      "positions": [
+        {
+          "route_key": "b3",
+          "platform": null,
+          "quantity": "100",
+          "avg_cost_cents": 2000,
+          "bought_at": "2025-01-10"
+        }
+      ],
+      "quality": 70,
+      "discount": 25.0,
+      "critical_fail": false,
+      "bayes_pp": 0.2,
+      "scenario_pp": {
+        "base": 10.0,
+        "pessimistic": -2.0
+      },
+      "volatility": 25.0,
+      "fixed_rate_real": null,
+      "is_cash": false
+    },
+    {
+      "id": 2,
+      "ticker": "T0023",
+      "issuer": "Emissor B",
+      "asset_class": "national",
+      "region": "BR",
+      "sector": "Energia",
+      "product": "Ação B3",
+      "routes": [
+        {
+          "key": "b3",
+          "platform": null,
+          "price_cents": 2000,
+          "fractional": false,
+          "quote_age_days": 0
+        }
+      ],
+      "positions": [
+        {
+          "route_key": "b3",
+          "platform": null,
+          "quantity": "50",
+          "avg_cost_cents": 1800,
+          "bought_at": "2026-08-01"
+        }
+      ],
+      "quality": 50,
+      "discount": -10.0,
+      "critical_fail": false,
+      "bayes_pp": null,
+      "scenario_pp": {
+        "base": 8.0,
+        "pessimistic": -4.0
+      },
+      "volatility": 30.0,
+      "fixed_rate_real": null,
+      "is_cash": false
+    },
+    {
+      "id": 3,
+      "ticker": "ETFBR11",
+      "issuer": "Gestora A",
+      "asset_class": "national",
+      "region": "BR",
+      "sector": "Amplo",
+      "product": "ETF · renda variável",
+      "routes": [
+        {
+          "key": "b3",
+          "platform": null,
+          "price_cents": 10000,
+          "fractional": false,
+          "quote_age_days": 0
+        }
+      ],
+      "positions": [
+        {
+          "route_key": "b3",
+          "platform": null,
+          "quantity": "10",
+          "avg_cost_cents": 9000,
+          "bought_at": "2025-03-03"
+        }
+      ],
+      "quality": null,
+      "discount": null,
+      "critical_fail": false,
+      "bayes_pp": null,
+      "scenario_pp": {
+        "base": 9.0,
+        "pessimistic": -3.0
+      },
+      "volatility": 20.0,
+      "fixed_rate_real": null,
+      "is_cash": false
+    },
+    {
+      "id": 4,
+      "ticker": "ETFUS11",
+      "issuer": "Gestora B",
+      "asset_class": "international",
+      "region": "US",
+      "sector": "Amplo",
+      "product": "ETF · renda variável",
+      "routes": [
+        {
+          "key": "b3",
+          "platform": null,
+          "price_cents": 12000,
+          "fractional": false,
+          "quote_age_days": 0
+        }
+      ],
+      "positions": [
+        {
+          "route_key": "b3",
+          "platform": null,
+          "quantity": "10",
+          "avg_cost_cents": 10000,
+          "bought_at": "2025-03-03"
+        }
+      ],
+      "quality": null,
+      "discount": null,
+      "critical_fail": false,
+      "bayes_pp": null,
+      "scenario_pp": {
+        "base": 8.0,
+        "pessimistic": -6.0
+      },
+      "volatility": 18.0,
+      "fixed_rate_real": null,
+      "is_cash": false
+    },
+    {
+      "id": 5,
+      "ticker": "ETFXX11",
+      "issuer": "Gestora C",
+      "asset_class": "international",
+      "region": "a conferir",
+      "sector": "Amplo",
+      "product": "ETF · renda variável",
+      "routes": [
+        {
+          "key": "b3",
+          "platform": null,
+          "price_cents": 9000,
+          "fractional": false,
+          "quote_age_days": 0
+        }
+      ],
+      "positions": [
+        {
+          "route_key": "b3",
+          "platform": null,
+          "quantity": "5",
+          "avg_cost_cents": 8000,
+          "bought_at": "2025-06-01"
+        }
+      ],
+      "quality": null,
+      "discount": null,
+      "critical_fail": false,
+      "bayes_pp": null,
+      "scenario_pp": {
+        "base": 8.0,
+        "pessimistic": -6.0
+      },
+      "volatility": 19.0,
+      "fixed_rate_real": null,
+      "is_cash": false
+    },
+    {
+      "id": 6,
+      "ticker": "EXT01",
+      "issuer": "Emissor X",
+      "asset_class": "international",
+      "region": "US",
+      "sector": "Tecnologia",
+      "product": "Ação estrangeira",
+      "routes": [
+        {
+          "key": "direct",
+          "platform": "inter",
+          "price_cents": 50000,
+          "fractional": true,
+          "quote_age_days": 0
+        },
+        {
+          "key": "bdr",
+          "platform": null,
+          "price_cents": 5000,
+          "fractional": false,
+          "quote_age_days": 0
+        }
+      ],
+      "positions": [
+        {
+          "route_key": "direct",
+          "platform": "inter",
+          "quantity": "1.5",
+          "avg_cost_cents": 40000,
+          "bought_at": "2025-02-02"
+        }
+      ],
+      "quality": 80,
+      "discount": 10.0,
+      "critical_fail": false,
+      "bayes_pp": null,
+      "scenario_pp": {
+        "base": 12.0,
+        "pessimistic": -8.0
+      },
+      "volatility": 35.0,
+      "fixed_rate_real": null,
+      "is_cash": false
+    },
+    {
+      "id": 7,
+      "ticker": "FII01",
+      "issuer": "Fundo F",
+      "asset_class": "fii",
+      "region": "BR",
+      "sector": "Papel",
+      "product": "FII",
+      "routes": [
+        {
+          "key": "b3",
+          "platform": null,
+          "price_cents": 1000,
+          "fractional": false,
+          "quote_age_days": 0
+        }
+      ],
+      "positions": [
+        {
+          "route_key": "b3",
+          "platform": null,
+          "quantity": "200",
+          "avg_cost_cents": 950,
+          "bought_at": "2025-04-04"
+        }
+      ],
+      "quality": null,
+      "discount": null,
+      "critical_fail": false,
+      "bayes_pp": null,
+      "scenario_pp": {
+        "base": 9.0,
+        "pessimistic": -2.0
+      },
+      "volatility": 12.0,
+      "fixed_rate_real": null,
+      "is_cash": false
+    },
+    {
+      "id": 8,
+      "ticker": "TESOURO-SELIC",
+      "issuer": "Tesouro Nacional",
+      "asset_class": "rf",
+      "region": "BR",
+      "sector": "Soberano",
+      "product": "Tesouro",
+      "routes": [
+        {
+          "key": "treasury",
+          "platform": null,
+          "price_cents": 1500000,
+          "fractional": true,
+          "quote_age_days": 0
+        }
+      ],
+      "positions": [
+        {
+          "route_key": "treasury",
+          "platform": null,
+          "quantity": "0.3",
+          "avg_cost_cents": 1400000,
+          "bought_at": "2025-01-02"
+        }
+      ],
+      "quality": null,
+      "discount": null,
+      "critical_fail": false,
+      "bayes_pp": null,
+      "scenario_pp": {
+        "base": 6.0,
+        "pessimistic": 5.0
+      },
+      "volatility": null,
+      "fixed_rate_real": 6.0,
+      "is_cash": true
+    },
+    {
+      "id": 9,
+      "ticker": "CDB01",
+      "issuer": "Banco Z",
+      "asset_class": "rf",
+      "region": "BR",
+      "sector": "Financeiro",
+      "product": "CDB",
+      "routes": [
+        {
+          "key": "offer",
+          "platform": null,
+          "price_cents": 1,
+          "fractional": true,
+          "quote_age_days": 0
+        }
+      ],
+      "positions": [],
+      "quality": null,
+      "discount": null,
+      "critical_fail": false,
+      "bayes_pp": null,
+      "scenario_pp": {
+        "base": 7.0,
+        "pessimistic": 6.0
+      },
+      "volatility": null,
+      "fixed_rate_real": 7.0,
+      "is_cash": false
+    }
+  ],
+  "usd_brl": "5.00",
+  "rf_reference_real": 6.0,
+  "class_targets": {
+    "rf": 25.0,
+    "national": 35.0,
+    "international": 30.0,
+    "fii": 10.0,
+    "crypto": 0.0,
+    "other": 0.0
+  },
+  "region_targets": {
+    "US": 60.0,
+    "GLOBAL": 30.0,
+    "EM": 10.0
+  },
+  "scenario_probs": {
+    "base": 0.6,
+    "pessimistic": 0.4
+  },
+  "asset_limit_pct": 20.0,
+  "sector_limit_pct": 35.0,
+  "month_sales_br_cents": 0,
+  "month_gains_br_cents": 0,
+  "carry_losses_cents": {},
+  "foreign_year_net_cents": 0
+}
