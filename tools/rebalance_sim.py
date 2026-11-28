@@ -34,9 +34,12 @@ def _parser():
 
 def _number(text, label):
     try:
-        return Decimal(str(text).replace(',', '.'))
+        value = Decimal(str(text).replace(',', '.'))
     except InvalidOperation:
         raise ValueError(f'{label} inválido: {text}.') from None
+    if not value.is_finite():
+        raise ValueError(f'{label} inválido: {text}.')
+    return value
 
 
 def _run(args):
@@ -45,29 +48,38 @@ def _run(args):
     try:
         with open(args.snapshot, encoding='utf-8') as f:
             snapshot = model.snapshot_from_json(json.load(f))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as exc:
         raise ValueError(f'Não foi possível ler o snapshot: {exc}.') from None
     cfg = config.load(args.profile)
     amount = int((_number(args.amount, 'Valor') * 100).quantize(Decimal(1)))
-    asset_id = None if args.asset_id is None else int(_number(args.asset_id, 'Ativo'))
+    try:
+        asset_id = None if args.asset_id is None else int(args.asset_id)
+    except ValueError:
+        raise ValueError(f'Ativo inválido: {args.asset_id}. Use o número inteiro do ativo.') from None
     quantity = None if args.quantity is None else _number(args.quantity, 'Quantidade')
     result = search.run(snapshot, cfg, args.mode, amount_cents=amount, asset_id=asset_id,
                         quantity=quantity, keep_cash=args.keep_cash,
                         allow_reallocation=args.allow_reallocation)
-    return report.build(snapshot, cfg, result, args.mode, args.profile)
+    inputs = {'amount_cents': amount, 'asset_id': asset_id, 'quantity': quantity,
+              'keep_cash': args.keep_cash, 'allow_reallocation': args.allow_reallocation}
+    return report.build(snapshot, cfg, result, args.mode, args.profile, inputs)
 
 
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     try:
         rep = _run(args)
-    except ValueError as exc:
+    except (ValueError, ArithmeticError) as exc:
         print(f'Erro: {exc}', file=sys.stderr)
         return 2
     out = Path(args.out) if args.out else (
         private_storage.data_dir() / 'simulations' / f"rebalance-{datetime.now():%Y%m%d-%H%M%S}.json")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding='utf-8')
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding='utf-8')
+    except OSError as exc:
+        print(f'Erro: não foi possível gravar o relatório em {out}: {exc.strerror or exc}.', file=sys.stderr)
+        return 2
     print(report.summary_text(rep))
     print(f'\nRelatório salvo em: {out}')
     return 0

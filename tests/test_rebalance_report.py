@@ -8,20 +8,26 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 
-from aporte_brasil.portfolio.rebalance import config, report, search
+from aporte_brasil.portfolio.rebalance import config, objective, portfolio, report, search
 from aporte_brasil.portfolio.rebalance.model import snapshot_to_json
 from tests import rebalance_fixtures as fx
+from tests.test_rebalance_modes import overvalued
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests' / 'fixtures' / 'rebalance_snapshot.json'
 CLI = ROOT / 'tools' / 'rebalance_sim.py'
 
 
-def build_from_fixture(mode='aporte', amount=1_000_000, snapshot=None, **kw):
+def full(mode='aporte', amount=1_000_000, snapshot=None, **kw):
     snap = snapshot or fx.snapshot()
     cfg = config.load()
     result = search.run(snap, cfg, mode, amount_cents=amount, **kw)
-    return report.build(snap, cfg, result, mode, 'padrao')
+    inputs = {'amount_cents': amount, **kw}
+    return report.build(snap, cfg, result, mode, 'padrao', inputs), result, snap, cfg
+
+
+def build_from_fixture(*a, **k):
+    return full(*a, **k)[0]
 
 
 def run_cli(*args, data_dir):
@@ -59,10 +65,44 @@ class ReportTests(unittest.TestCase):
         self.assertEqual((risk['low']['min'], risk['low']['max']), (20, None))
         self.assertEqual(risk['very_high']['max'], 7)
 
-    def test_operation_deltas_sum_to_score_change(self):
-        rep = build_from_fixture()
-        for op in rep['operations']:
-            self.assertEqual(op['gain_net'], sum(op['terms_delta'].values()))
+    def _check(self, mode, amount=0, snapshot=None, **kw):
+        rep, result, snap, cfg = full(mode=mode, amount=amount, snapshot=snapshot, **kw)
+        self.assertEqual(rep['inputs']['amount_cents'], amount)
+        added = amount if mode == 'aporte' else 0
+        self.assertEqual(rep['after']['total'] - rep['before']['total'],
+                         added - rep['taxes']['total'] - sum(o['cost'] for o in rep['operations']))
+        gain = objective.score(result['state'], cfg)['total'] - objective.score(portfolio.initial(snap, 0), cfg)['total']
+        self.assertEqual(sum(o['gain_net'] for o in rep['operations']), gain)
+        for o in rep['operations']:
+            self.assertEqual(o['gain_net'], sum(o['terms_delta'].values()))
+        json.dumps(rep)
+        return rep
+
+    def test_identity_and_gain_for_every_mode(self):
+        self._check('aporte', 1_000_000)
+        rep = self._check('realocacao', snapshot=overvalued())
+        self.assertTrue(rep['swaps'])
+        self.assertTrue(any(o['side'] == 'sell' for o in rep['operations']))
+        self._check('resgate', 300_000)
+        self._check('venda_dirigida', snapshot=overvalued(), asset_id=fx.EXT01, quantity=Decimal('1'))
+
+    def test_operations_are_aggregated_by_side_asset_route(self):
+        rep = build_from_fixture(amount=500_000)
+        keys = [(o['side'], o['ticker'], o['route'], o['platform']) for o in rep['operations']]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertTrue(any(o['steps'] > 1 for o in rep['operations']))
+
+    def test_cash_reason_by_mode(self):
+        rep = build_from_fixture('resgate', 300_000)
+        self.assertEqual(rep['cash']['reason'], 'resgate')
+        self.assertEqual(rep['cash']['requested'], 300_000)
+        self.assertGreaterEqual(rep['cash']['amount'], 300_000)
+        rep = build_from_fixture('venda_dirigida', 0, snapshot=overvalued(), asset_id=fx.EXT01,
+                                 quantity=Decimal('1'), keep_cash=True)
+        self.assertEqual(rep['cash']['reason'], 'mantido pelo usuário')
+        self.assertGreater(rep['cash']['amount'], 0)
+        rep = build_from_fixture('realocacao', 0, snapshot=overvalued())
+        self.assertIn(rep['cash']['reason'], (None, 'sobra de arredondamento'))
 
     def test_thesis_sales_reports_reason_for_unsold_overvalued_asset(self):
         snap = fx.snapshot(changes={'T0023': dict(discount=-30.0)})
@@ -70,6 +110,13 @@ class ReportTests(unittest.TestCase):
         entry = next(t for t in rep['thesis_sales'] if t['ticker'] == 'T0023')
         self.assertIn('desconto', entry['triggers'])
         self.assertTrue(entry['reason'])
+
+    def test_thesis_triggers_critical_and_pessimistic(self):
+        snap = fx.snapshot(changes={'T0013': dict(critical_fail=True)})
+        rep = build_from_fixture(mode='realocacao', amount=0, snapshot=snap)
+        by = {t['ticker']: t['triggers'] for t in rep['thesis_sales']}
+        self.assertIn('cenário pessimista', by.get('ETFUS11', []))  # pessimista -6 <= -5
+        self.assertIn('critério crítico reprovado', by['T0013'])
 
     def test_small_amount_goes_to_cash_with_reason(self):
         rep = build_from_fixture(amount=1_000)
@@ -125,6 +172,26 @@ class CliTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 2)
             self.assertIn('--snapshot', proc.stderr)
             self.assertFalse((Path(tmp) / 'simulations').exists())
+
+    def test_cli_rejects_bad_numbers_and_unwritable_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = ('--snapshot', str(FIXTURE))
+            for extra in (('--mode', 'aporte', '--amount', 'NaN'), ('--mode', 'aporte', '--amount', 'Infinity'),
+                          ('--mode', 'aporte', '--amount', 'abc'),
+                          ('--mode', 'venda_dirigida', '--asset-id', '1.9', '--quantity', '1')):
+                proc = run_cli(*base, *extra, data_dir=tmp)
+                self.assertEqual(proc.returncode, 2, extra)
+                self.assertIn('inválido', proc.stderr)
+                self.assertNotIn('Traceback', proc.stderr)
+            blocker = Path(tmp) / 'arquivo'
+            blocker.write_text('x')
+            proc = run_cli(*base, '--mode', 'aporte', '--amount', '5000',
+                           '--out', str(blocker / 'r.json'), data_dir=tmp)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn('não foi possível gravar', proc.stderr)
+
+    def test_fixture_ends_with_newline(self):
+        self.assertTrue(FIXTURE.read_bytes().endswith(b'\n'))
 
 
 if __name__ == '__main__':

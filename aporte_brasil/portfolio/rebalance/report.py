@@ -72,24 +72,48 @@ def _portfolio_view(state, cfg: Config) -> dict:
     }
 
 
-def _operations(before, final, cfg: Config) -> list:
+def _steps(before, final, cfg: Config) -> list:
     """Repete as operacoes uma a uma a partir do estado inicial para obter o delta exato (R25)."""
     rows, prev, prev_score = [], before, objective.score(before, cfg)
     for op in final.ops:
         nxt = portfolio.apply(prev, op, cfg)
         now = objective.score(nxt, cfg)
         delta = {k: now['terms'][k] - prev_score['terms'][k] for k in now['terms']}
-        annual = delta['ExpectedReturn'] / cfg.horizon_years
         asset = portfolio.asset_of(final, op.asset_id)
         rows.append({
-            'side': op.side, 'ticker': asset.ticker, 'route': op.route_key, 'platform': op.platform,
-            'quantity': op.quantity, 'gross': op.gross_cents, 'cost': op.cost_cents,
-            'tax': op.tax_cents, 'gain_net': now['total'] - prev_score['total'],
-            'breakeven_h': (op.cost_cents + op.tax_cents) / annual if annual > 0 else None,
+            'side': op.side, 'asset_id': op.asset_id, 'ticker': asset.ticker, 'route': op.route_key,
+            'platform': op.platform, 'quantity': op.quantity, 'gross': op.gross_cents,
+            'cost': op.cost_cents, 'tax': op.tax_cents, 'gain_net': now['total'] - prev_score['total'],
             'return_steps': returns.expected(asset, final.snapshot, cfg),
-            'terms_delta': delta, 'reason': dict(op.reason)})
+            'terms_delta': delta, 'reason': dict(op.reason), 'steps': 1})
         prev, prev_score = nxt, now
     return rows
+
+
+def _operations(before, final, cfg: Config) -> list:
+    """R26: agrega os passos por (lado, ativo, rota, plataforma), na ordem da 1a aparicao.
+
+    breakeven_h = (custo + IR) / (delta anual do retorno esperado) sobre as somas; fica None
+    quando o delta e <= 0, como nas vendas (o breakeven do par venda/compra esta em 'swaps').
+    """
+    groups: dict = {}
+    for row in _steps(before, final, cfg):
+        key = (row['side'], row['asset_id'], row['route'], row['platform'])
+        g = groups.get(key)
+        if g is None:
+            groups[key] = row
+            continue
+        for f in ('quantity', 'gross', 'cost', 'tax', 'gain_net', 'steps'):
+            g[f] += row[f]
+        for t, v in row['terms_delta'].items():
+            g['terms_delta'][t] += v
+    out = []
+    for g in groups.values():
+        annual = g['terms_delta']['ExpectedReturn'] / cfg.horizon_years
+        g['breakeven_h'] = (g['cost'] + g['tax']) / annual if annual > 0 else None
+        del g['asset_id']
+        out.append(g)
+    return out
 
 
 def _triggers(asset, cfg: Config) -> list:
@@ -120,26 +144,43 @@ def _thesis_sales(before, final, result, cfg: Config) -> list:
     return out
 
 
-def build(snapshot, cfg: Config, result: dict, mode: str, profile: str) -> dict:
+def _cash(final, ops_raw_parked: int, mode: str, inputs: dict) -> dict:
+    left = final.cash_cents
+    if mode == 'resgate':
+        return {'amount': left, 'requested': inputs.get('amount_cents'), 'reason': 'resgate'}
+    if mode == 'aporte':
+        amount = left + ops_raw_parked  # sobra + o que foi estacionado no ativo de caixa
+        return {'amount': amount, 'requested': None, 'reason': NO_OPPORTUNITY if amount > 0 else None}
+    if left <= 0:
+        reason = None
+    elif mode == 'venda_dirigida' and inputs.get('keep_cash'):
+        reason = 'mantido pelo usuário'
+    else:
+        reason = 'sobra de arredondamento'
+    return {'amount': left, 'requested': None, 'reason': reason}
+
+
+def build(snapshot, cfg: Config, result: dict, mode: str, profile: str, inputs: dict | None = None) -> dict:
+    """`inputs`: amount_cents, asset_id, quantity, keep_cash, allow_reallocation do pedido (para auditoria)."""
     final = result['state']
+    inputs = {'mode': mode, 'amount_cents': 0, 'asset_id': None, 'quantity': None, 'keep_cash': False,
+              'allow_reallocation': False, **(inputs or {})}
     before = portfolio.initial(snapshot, 0)  # sem o caixa do aporte (R25)
     ops = _operations(before, final, cfg)
+    parked = sum(o.gross_cents + o.cost_cents for o in final.ops
+                 if o.reason.get('kind') == 'caixa_sem_oportunidade')
     warnings = list(dict.fromkeys([*result.get('warnings', []), *objective.warnings(final)]))
-    # caixa = sobra no estado + o que foi estacionado no ativo de caixa por falta de oportunidade
-    cash = final.cash_cents + sum(o['gross'] + o['cost'] for o in ops
-                                  if o['reason'].get('kind') == 'caixa_sem_oportunidade')
     return _jsonable({
-        'version': VERSION, 'mode': mode, 'profile': profile,
+        'version': VERSION, 'mode': mode, 'profile': profile, 'inputs': inputs,
         'generated_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
         'premises': _premises(snapshot, cfg), 'operations': ops,
-        'considered': result.get('ranking', []),
+        'swaps': result.get('swaps', []), 'considered': result.get('ranking', []),
         'before': _portfolio_view(before, cfg), 'after': _portfolio_view(final, cfg),
-        'taxes': {'total': sum(o['tax'] for o in ops),
+        'taxes': {'total': sum(o.tax_cents for o in final.ops),
                   'month_sales_br_after': final.ledger.month_sales_br_cents,
                   'exemption_limit': cfg.br_exemption_cents},
         'thesis_sales': _thesis_sales(before, final, result, cfg),
-        'cash': {'amount': cash, 'reason': NO_OPPORTUNITY if cash > 0 else None},
-        'warnings': warnings})
+        'cash': _cash(final, parked, mode, inputs), 'warnings': warnings})
 
 
 def _brl(cents: int) -> str:
@@ -150,8 +191,9 @@ def _brl(cents: int) -> str:
 def _op_line(op: dict) -> str:
     verb = 'Compra' if op['side'] == 'buy' else 'Venda'
     qty = Decimal(op['quantity']).normalize()
+    n = f" [{op['steps']} passos]" if op.get('steps', 1) > 1 else ''
     extra = f"custo {_brl(op['cost'])}" + (f", IR {_brl(op['tax'])}" if op['side'] == 'sell' else '')
-    return f"- {verb} {qty:f} {op['ticker']} ({op['route']}): {_brl(op['gross'])}, {extra}"
+    return f"- {verb} {qty:f} {op['ticker']} ({op['route']}): {_brl(op['gross'])}, {extra}{n}"
 
 
 def summary_text(rep: dict) -> str:
