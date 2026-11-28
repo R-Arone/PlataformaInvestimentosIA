@@ -1,6 +1,7 @@
 """Painel da simulacao de aportes: registro dos estaticos e renderizacao pura via node (R4)."""
 import http.client
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -149,11 +150,25 @@ class RenderTests(unittest.TestCase):
 
     def test_key_driven_values_appear(self):
         rep = build('realocacao', 0, snapshot=overvalued())
+        rep['taxes']['exemption_limit'] = 1_234_500  # valor nao padrao
         html = self.render(rep)
         for op in rep['operations']:
             self.assertIn(op['ticker'], html)
-        self.assertIn('R$ 20.000,00', html)  # limite de isencao
-        self.assertIn('Isenção ' + 'R$ 20.000,00', html)
+        self.assertIn('Isenção R$ 12.345,00', html)
+        self.assertIn('de R$ 12.345,00', html)
+        self.assertNotIn('R$ 20.000,00', html)
+
+    def test_flow_labels_do_not_overlap(self):
+        rep = build()
+        rep['operations'] = [{**rep['operations'][0], 'ticker': f'D{i}', 'gross': g, 'steps': 1}
+                             for i, g in enumerate([900_000, 1_000, 500, 100, 50, 10])]
+        html = self.render(rep)
+        flow = html[html.index('id="rb-chart-flow"'):]
+        flow = flow[:flow.index('</svg>')]
+        ys = sorted(float(y) for y in re.findall(r'<text x="[\d.]+" y="([\d.]+)" class="rb-t rb-dst">', flow))
+        self.assertEqual(len(ys), 6)
+        self.assertTrue(all(b - a >= 12 for a, b in zip(ys, ys[1:])), ys)
+        self.assertLess(max(ys) + 14, float(re.search(r'viewBox="0 0 \d+ (\d+)"', flow).group(1)) - 30)
 
     def test_route_colors_have_distinct_patterns(self):
         css = (ROOT / 'static' / 'style.css').read_text(encoding='utf-8')

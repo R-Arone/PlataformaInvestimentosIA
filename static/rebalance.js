@@ -75,12 +75,14 @@
     const dst = buys.map(o => ({ name: o.ticker, v: num(o.gross), route: o.route }));
     const S = src.reduce((t, x) => t + x.v, 0), B = dst.reduce((t, x) => t + x.v, 0), M = Math.max(S, B);
     if (!M) return empty(id, label, 'Sem fluxo: valores zerados.');
-    const H = Math.max(180, 26 * Math.max(src.length, dst.length)), GAP = 6, L = 150, R = 570, NW = 12;
-    const k = (H - GAP * (Math.max(src.length, dst.length) - 1)) / M;
+    // cada no tem altura minima (MINH) para que os rotulos nunca se sobreponham (espaco >= MINH + GAP)
+    const GAP = 6, MINH = 28, L = 170, R = 560, NW = 12, k = 220 / M;
     let y = 10, body = '';
-    src.forEach(n => { n.y = y; n.h = Math.max(2, n.v * k); n.off = 0; y += n.h + GAP; });
+    src.forEach(n => { n.y = y; n.h = Math.max(MINH, n.v * k); n.off = 0; y += n.h + GAP; });
+    const ySrc = y;
     y = 10;
-    dst.forEach(n => { n.y = y; n.h = Math.max(2, n.v * k); n.off = 0; y += n.h + GAP; });
+    dst.forEach(n => { n.y = y; n.h = Math.max(MINH, n.v * k); n.off = 0; y += n.h + GAP; });
+    const H = Math.max(ySrc, y);
     const colors = {};
     src.forEach(s => dst.forEach(d => {
       const f = s.v * d.v / M * k;
@@ -90,10 +92,10 @@
       body += `<path d="M${L + NW},${y1} C${mid},${y1} ${mid},${y2} ${R},${y2} L${R},${y2 + f} C${mid},${y2 + f} ${mid},${y1 + f} ${L + NW},${y1 + f} Z" class="rb-flow rb-f${routeIndex(d.route)}"><title>${esc(s.name)} → ${esc(d.name)}</title></path>`;
       colors[d.route] = 1;
     }));
-    src.forEach(n => { body += `<rect x="${L}" y="${n.y}" width="${NW}" height="${n.h}" class="rb-node"/><text x="${L - 6}" y="${n.y + n.h / 2 + 4}" text-anchor="end" class="rb-t">${esc(clip(n.name, 22))}</text><text x="${L - 6}" y="${n.y + n.h / 2 + 17}" text-anchor="end" class="rb-t-small">${esc(brl(n.v))}</text>`; });
-    dst.forEach(n => { body += `<rect x="${R}" y="${n.y}" width="${NW}" height="${n.h}" class="rb-node rb-f${routeIndex(n.route)}"/><text x="${R + NW + 6}" y="${n.y + n.h / 2 + 4}" class="rb-t">${esc(clip(n.name, 22))}</text><text x="${R + NW + 6}" y="${n.y + n.h / 2 + 17}" class="rb-t-small">${esc(brl(n.v))}</text>`; });
+    src.forEach(n => { body += `<rect x="${L}" y="${n.y}" width="${NW}" height="${n.h}" class="rb-node"/><text x="${L - 6}" y="${n.y + MINH / 2 - 2}" text-anchor="end" class="rb-t">${esc(clip(n.name, 22))}</text><text x="${L - 6}" y="${n.y + MINH / 2 + 11}" text-anchor="end" class="rb-t-small">${esc(brl(n.v))}</text>`; });
+    dst.forEach(n => { body += `<rect x="${R}" y="${n.y}" width="${NW}" height="${n.h}" class="rb-node rb-f${routeIndex(n.route)}"/><text x="${R + NW + 6}" y="${n.y + MINH / 2 - 2}" class="rb-t rb-dst">${esc(clip(n.name, 22))}</text><text x="${R + NW + 6}" y="${n.y + MINH / 2 + 11}" class="rb-t-small">${esc(brl(n.v))}</text>`; });
     const lg = Object.keys(colors).sort((a, b) => routeIndex(a) - routeIndex(b));
-    body += lg.map((rt, i) => `<g transform="translate(${L + i * 130},${H + 22})"><rect width="10" height="10" class="rb-f${routeIndex(rt)}"/><text x="14" y="9" class="rb-t-small">${esc(ROUTE_LABEL[rt] || rt)}</text></g>`).join('');
+    body += lg.map((rt, i) => `<g transform="translate(${L + i * 130},${H + 14})"><rect width="10" height="10" class="rb-f${routeIndex(rt)}"/><text x="14" y="9" class="rb-t-small">${esc(ROUTE_LABEL[rt] || rt)}</text></g>`).join('');
     return svg(id, 780, H + 44, label, body);
   }
 
@@ -114,10 +116,21 @@
     });
     let lo = 0, hi = 1;
     lanes.forEach(l => l.segs.forEach(s => { lo = Math.min(lo, s.from, s.to); hi = Math.max(hi, s.from, s.to); }));
-    const X0 = 190, W = 500, LANE = 44, sx = v => X0 + (v - lo) / (hi - lo) * W;
-    let body = `<line x1="${sx(0)}" x2="${sx(0)}" y1="4" y2="${ops.length * LANE + 4}" class="rb-axis"/>`;
-    lanes.forEach((l, i) => {
-      const y = 12 + i * LANE;
+    const X0 = 190, W = 500, sx = v => X0 + (v - lo) / (hi - lo) * W, LINE = 13, MAXCH = 80;
+    lanes.forEach(l => {
+      const lines = [''];
+      l.segs.map(s => s.n + ' ' + (s.base ? pct(s.d, 1) : pp(s.d))).forEach(t => {
+        const cur = lines[lines.length - 1];
+        if (cur && (cur + ' · ' + t).length > MAXCH) lines.push(t); else lines[lines.length - 1] = cur ? cur + ' · ' + t : t;
+      });
+      l.lines = lines;
+    });
+    let yy = 12;
+    lanes.forEach(l => { l.y = yy; yy += 32 + LINE * l.lines.length; });
+    const total = yy;
+    let body = `<line x1="${sx(0)}" x2="${sx(0)}" y1="4" y2="${total - 6}" class="rb-axis"/>`;
+    lanes.forEach(l => {
+      const y = l.y;
       body += `<text x="${X0 - 8}" y="${y + 14}" text-anchor="end" class="rb-t">${esc(SIDE[l.o.side] || l.o.side)} ${esc(clip(l.o.ticker, 14))}</text>`;
       l.segs.forEach(s => {
         const x1 = sx(Math.min(s.from, s.to)), x2 = sx(Math.max(s.from, s.to));
@@ -125,11 +138,11 @@
         body += `<rect x="${x1}" y="${y}" width="${Math.max(1.5, x2 - x1)}" height="18" class="${cls}"><title>${esc(s.n)}: ${s.base ? pct(s.d, 2) : pp(s.d)}</title></rect>`;
       });
       body += `<text x="${sx(l.net) + 6}" y="${y + 13}" class="rb-t-small rb-t-strong">${esc(pct(l.net, 2))} a.a.</text>`;
-      body += `<text x="${X0}" y="${y + 33}" class="rb-t-small">${esc(l.segs.map(s => s.n + ' ' + (s.base ? pct(s.d, 1) : pp(s.d))).join(' · '))}</text>`;
+      body += l.lines.map((t, j) => `<text x="${X0}" y="${y + 33 + j * LINE}" class="rb-t-small">${esc(t)}</text>`).join('');
     });
     const note = all.length > ops.length ? `Mostrando as ${ops.length} maiores de ${all.length} operações.` : '';
-    body += `<text x="${X0}" y="${ops.length * LANE + 28}" class="rb-t-small">${esc(note)}</text>`;
-    return svg(id, 780, ops.length * LANE + 40, label, body);
+    body += `<text x="${X0}" y="${total + 10}" class="rb-t-small">${esc(note)}</text>`;
+    return svg(id, 780, total + 24, label, body);
   }
 
   // 4. Ranking de candidatos; bloqueados em cinza com o motivo no title.
@@ -163,7 +176,7 @@
     const sales = num(t.month_sales_br_after), lim = num(t.exemption_limit) || 2000000;
     const X0 = 190, W = 480, top = Math.max(1, costs, tax), sc = v => Math.max(0, v) / top * W;
     let body = `<text x="${X0 - 8}" y="26" text-anchor="end" class="rb-t">IR total</text><rect x="${X0}" y="12" width="${Math.max(tax ? 1.5 : 0, sc(tax))}" height="18" class="rb-wf-down"><title>IR: ${esc(brl(tax))}</title></rect><text x="${X0 + sc(tax) + 6}" y="26" class="rb-t-small">${esc(brl(tax))}</text>`;
-    body += `<text x="${X0 - 8}" y="58" text-anchor="end" class="rb-t">Custos (corretagem, IOF, spread)</text><rect x="${X0}" y="44" width="${Math.max(costs ? 1.5 : 0, sc(costs))}" height="18" class="rb-wf-base"><title>Custos: ${esc(brl(costs))}</title></rect><text x="${X0 + sc(costs) + 6}" y="58" class="rb-t-small">${esc(brl(costs))}</text>`;
+    body += `<text x="${X0 - 8}" y="58" text-anchor="end" class="rb-t"><title>Corretagem, IOF e spread</title>Custos</text><rect x="${X0}" y="44" width="${Math.max(costs ? 1.5 : 0, sc(costs))}" height="18" class="rb-wf-base"><title>Custos: ${esc(brl(costs))}</title></rect><text x="${X0 + sc(costs) + 6}" y="58" class="rb-t-small">${esc(brl(costs))}</text>`;
     const scale = Math.max(lim, sales) * 1.1, over = sales > lim;
     body += `<text x="${X0 - 8}" y="100" text-anchor="end" class="rb-t">Vendas B3 do mês × isenção</text><rect x="${X0}" y="86" width="${W}" height="18" class="rb-band"/><rect x="${X0}" y="86" width="${sales / scale * W}" height="18" class="${over ? 'rb-wf-down' : 'rb-bar-after'}"><title>Vendas no mês após a simulação: ${esc(brl(sales))}</title></rect>`;
     body += `<line x1="${X0 + lim / scale * W}" x2="${X0 + lim / scale * W}" y1="80" y2="110" class="rb-target"><title>Isenção ${esc(brl(lim))}</title></line><text x="${X0}" y="126" class="rb-t-small">${esc(brl(sales))} de ${esc(brl(lim))}${over ? ' · isenção ultrapassada' : ''}</text>`;
