@@ -6,6 +6,7 @@ import json
 import math
 import re
 from aporte_brasil.company import company_quality as quality
+from aporte_brasil.company import issuer_documents
 from aporte_brasil.ai import market_ai
 from aporte_brasil.market import market_brief
 from aporte_brasil.portfolio import sector_analysis
@@ -15,6 +16,9 @@ FACT_LABELS=dict(innovation='Pesquisa e inovação',obsolete_sector='Setor obsol
  sector_origin_year='Origem do setor',blue_chip='Classificação como blue chip',good_management='Avaliação da gestão',
  corruption_history='Histórico comprovado de corrupção',state_controlled='Controle estatal',single_client_concentration='Concentração em cliente único')
 METRICS=('basel','capital_required','npl90','coverage','payout','roe','net_debt_ebitda','debt_equity','interest_coverage','current_ratio','roic')
+WEB_FIELDS={**FACT_LABELS,'founded':'fundação','founded_year':'fundação',
+            'sector_origin_year':'história do setor','innovation':'pesquisa e desenvolvimento',
+            'leadership':'participação de mercado','corruption_history':'sanções acordos','good_management':'governança'}
 FACT_CHECKS={'quality_innovation':['innovation','obsolete_sector'],'quality_dividends':['dividend_payments'],
  'quality_age30':['founded','founded_year'],'quality_leader':['leadership'],'quality_sector100':['sector_origin_year'],
  'quality_blue_chip':['blue_chip'],'quality_management':['good_management','corruption_history'],
@@ -55,9 +59,14 @@ def missing(app,a):
 
 
 def validate_request(app,d):
-    if not isinstance(d,dict) or set(d)!={'asset_ids','use_ai','refresh_public'} or not isinstance(d['asset_ids'],list) or not 1<=len(d['asset_ids'])<=150 or any(type(i) is not int for i in d['asset_ids']) or len(set(d['asset_ids']))!=len(d['asset_ids']) or any(type(d[k]) is not bool for k in ('use_ai','refresh_public')):raise ValueError('Selecione empresas e como pesquisar os dados faltantes.')
+    required={'asset_ids','use_ai','refresh_public'}
+    if not isinstance(d,dict) or not required<=set(d)<=required|{'document'} or not isinstance(d['asset_ids'],list) or not 1<=len(d['asset_ids'])<=150 or any(type(i) is not int for i in d['asset_ids']) or len(set(d['asset_ids']))!=len(d['asset_ids']) or any(type(d[k]) is not bool for k in ('use_ai','refresh_public')):raise ValueError('Selecione empresas e como pesquisar os dados faltantes.')
     rows={a['id']:a for a in app.state()['assets']}
     if any(i not in rows or rows[i]['asset_type'] not in ('stock','foreign','global_stock','bdr') for i in d['asset_ids']):raise ValueError('Escolha somente empresas cadastradas.')
+    if 'document' in d:
+        if len(d['asset_ids']) != 1 or d['use_ai']:
+            raise ValueError('Analise o documento em uma empresa por vez, sem busca web adicional.')
+        return {**d,'document':issuer_documents.validate_input(app,d['document'])}
     if not d['use_ai'] and not d['refresh_public']:raise ValueError('Selecione fontes públicas ou pesquisa com IA.')
     return dict(d)
 
@@ -77,7 +86,7 @@ def validate_snapshot(app,d):
     sources={}
     for s in d['sources']:
         if not isinstance(s,dict) or set(s)!={'id','title','url','content','kind','retrieved_at'} or not all(isinstance(s[k],str) for k in ('title','url','content','kind','retrieved_at')) or type(s['id']) is not int or s['id']<1 or s['id'] in sources or s['kind'] not in ('page_read','search_excerpt','public_structured'):raise ValueError('Fonte de pesquisa inválida.')
-        if not market_brief.safe_url(s['url']):raise ValueError('Link público inválido.')
+        if not (market_brief.safe_url(s['url']) or issuer_documents.LOCAL_EVIDENCE.fullmatch(s['url'])):raise ValueError('Referência da evidência inválida.')
         app.text_value(s['content'],8000);app.text_value(s['title'],300);app.text_value(s['retrieved_at'],100,True);sources[s['id']]=s
     seen=set()
     for c in d['candidates']:
@@ -95,19 +104,77 @@ def validate_snapshot(app,d):
     return d
 
 
-def propose(app,a,fields):
+def propose(app,a,fields,*,web=None,document=None,official=False):
+    terms=[WEB_FIELDS.get(f['key'],f['label']) for f in fields]
+    if document is not None:
+        if web is not None:web.update(provider='Documento informado',status='search_failed',attempted=1)
+        sources=issuer_documents.readings(app,a['id'],document,terms)
+        return evaluate_sources(app,a,fields,sources,[],web)
+    if not official:
+        return propose_web(app,a,fields,web)
+    sources=[]; warnings=[]
+    try:
+        links=issuer_documents.official_links(app,a,{f['key'] for f in fields})
+    except ValueError as exc:
+        links=[];warnings.append(f'Documentos oficiais: {exc}')
+    for url,title in links:
+        market_ai.progress(f'{a["ticker"]} · lendo {title}')
+        try:
+            for source in issuer_documents.readings(app,a['id'],{'url':url},terms,title,limit=2):
+                sources.append({**source,'id':len(sources)+1})
+        except ValueError as exc:
+            warnings.append(f'{title}: {exc}')
+    if not sources:
+        try:
+            proposals,web_sources,errors,model=propose_web(app,a,fields,web)
+        except ValueError as exc:
+            return [],[],warnings+[f'Busca complementar: {exc}'],'Pesquisa indisponível'
+        return proposals,web_sources,warnings+errors,model
+    official_items,_,warnings,model=evaluate_sources(app,a,fields,sources,warnings)
+    filled={(item['kind'],item['key']) for item in official_items}
+    if any(key=='founded' for _,key in filled):filled.add(('fact','founded_year'))
+    remaining=[f for f in fields if (f['kind'],f['key']) not in filled]
+    if web is not None:
+        web.update(official_pages=len(sources))
+    if not remaining:
+        if web is not None:web.update(provider='Documentos oficiais',status='proposals',sources=len(sources),pages_read=len(sources))
+        return official_items,sources,warnings,model
+    try:
+        items,web_sources,errors,web_model=propose_web(app,a,remaining,web)
+    except ValueError as exc:
+        return official_items,sources,warnings+[f'Busca complementar: {exc}'],model
+    offset=len(sources)
+    for source in web_sources:source['id']+=offset
+    for item in items:item['source_id']+=offset
+    combined=official_items+items
+    if any(item['key']=='founded' for item in combined):
+        combined=[item for item in combined if item['key']!='founded_year']
+    return combined,sources+web_sources,warnings+errors,web_model if items else model
+
+
+def propose_web(app,a,fields,web):
     if not fields:return [],[],[],'Sem campos interpretativos pendentes'
     public_name=a.get('snapshots',{}).get('issuer_profile',{}).get('data',{}).get('name') or a['ticker']
-    identity=f"{public_name} {a['ticker']}"
+    identity=f"{public_name} {a['ticker']}" if public_name != a['ticker'] else a['ticker']
     keys={f['key'] for f in fields};queries=[]
-    for group,topic in [(('founded','founded_year','sector_origin_year','innovation','obsolete_sector'),'história fundação pesquisa desenvolvimento atividades relatório anual fontes oficiais'),
-        (('good_management','corruption_history','state_controlled','single_client_concentration'),'formulário referência governança controle acionário clientes processos fontes oficiais'),
-        (('blue_chip','leadership','dividend_payments'),'ranking liderança participação de mercado dividendos blue chip relatório anual'),
-        (METRICS,'relatório financeiro prudencial Pilar 3 indicadores '+str(app.today().year))]:
-        if keys.intersection(group):queries.append(identity+' '+topic+' '+' '.join(f['label'] for f in fields if f['key'] in group)[:350])
+    topics=[(('founded','founded_year','innovation','sector_origin_year','obsolete_sector'),'história institucional'),
+            (('state_controlled','single_client_concentration','good_management','corruption_history'),'formulário de referência'),
+            (('leadership','dividend_payments','blue_chip'),'relatório anual'),
+            (METRICS,'resultados trimestrais')]
+    labels={f['key']:f['label'] for f in fields}
+    for group,anchor in topics:
+        terms=list(dict.fromkeys(WEB_FIELDS.get(key,labels[key]) for key in group if key in keys))
+        if terms:queries.append(' '.join((identity, anchor, *terms[:3])))
     market_ai.progress(f'{a["ticker"]} · buscando evidências na internet')
-    sources,errors=market_ai.research(app,identity,queries=queries)
-    pages=[{**s,'content':s['content'][:1800]} for s in sources if s['kind']=='page_read']
+    sources,errors=market_ai.research(app,identity,queries=queries,trace=web)
+    return evaluate_sources(app,a,fields,sources,errors,web)
+
+
+def evaluate_sources(app,a,fields,sources,errors,web=None):
+    public_name=a.get('snapshots',{}).get('issuer_profile',{}).get('data',{}).get('name') or a['ticker']
+    pages=[{**s,'content':s['content'][:3000]} for s in sources if s['kind']=='page_read']
+    if web is not None:
+        web.update(sources=len(sources),pages_read=len(pages),status='links_only' if not pages else 'model_failed')
     if not pages:
         return [],sources,errors+['A busca encontrou links, mas precisa ler o texto de uma página para propor preenchimentos.'],'Busca web · apenas resultados'
     market_ai.progress(f'{a["ticker"]} · conferindo {len(pages)} página(s) com a IA local')
@@ -132,6 +199,8 @@ def propose(app,a,fields):
     if any(c['key']=='founded' for c in items):items=[c for c in items if c['key']!='founded_year']
     if not items:
         errors.append('A IA local concluiu a leitura sem encontrar evidência suficiente para propor preenchimentos.')
+    if web is not None:
+        web['status']='proposals' if items else 'no_evidence'
     return items,sources,errors,model
 
 
@@ -154,6 +223,7 @@ def extract(app,a,public_name,fields,pages):
 
 def refresh_public(app,a):
     from aporte_brasil.company import company_history as history
+    from aporte_brasil.company import company_insights
     from aporte_brasil.company import company_research
     from aporte_brasil.company import public_reports
     received=[];warnings=[];scope=str(app.DB_PATH)
@@ -161,6 +231,11 @@ def refresh_public(app,a):
     if not checks:return dict(received=received,warnings=warnings)
     tasks=[('issuer_profile',lambda:history.fetch_profile(app,a)),('issuer_market_history',lambda:history.fetch_market(app,a))]
     if a['asset_type']=='stock':
+        if any(check['key']=='tag_along' for check in checks):
+            def governance():
+                with app.connect() as c:profile=app.latest(c,a['id']).get('issuer_profile',{}).get('data',{})
+                return company_insights.fetch_governance(app,a,profile)
+            tasks.append(('issuer_governance',governance))
         tasks.extend([('issuer_statements',lambda:public_reports.fetch_company(app,a,full_history=True)),('issuer_dividend_history',lambda:public_reports.company_dividends(app,a))])
     else:
         result=history.refresh_current(app,a);received.extend(result['received']);warnings.extend(result['warnings'])
@@ -227,13 +302,25 @@ def run_company(app,aid,d,index):
     if d['refresh_public']:
         result=refresh_public(app,a);received=result['received'];warnings=result['warnings']
     a=company_research.asset(app,aid);old=a['snapshots'].get(KIND,{}).get('data',{});items=[];sources=[];model='Fontes públicas estruturadas'
-    pending,fields=missing(app,a) if d['use_ai'] else ([],[])
+    pending,missing_fields=missing(app,a)
+    document=d.get('document')
+    using_model=d['use_ai'] or document is not None
+    fields=missing_fields if using_model else []
+    web=dict(status='search_failed' if fields else 'no_fields' if using_model else 'not_requested',
+             attempted=0,sources=0,pages_read=0)
     if fields:
-        try:items,sources,errors,model=propose(app,a,fields);warnings.extend(errors)
-        except Exception as exc:warnings.append('Pesquisa com IA indisponível. '+(str(exc)[:300] if isinstance(exc,ValueError) else 'Confira o modelo local e a chave Ollama de busca.'))
-    elif pending:
+        try:items,sources,errors,model=propose(app,a,fields,web=web,document=document,official=d['refresh_public']);warnings.extend(errors)
+        except Exception as exc:warnings.append('Pesquisa com IA indisponível. '+(str(exc)[:300] if isinstance(exc,ValueError) else 'Confira o modelo local e o provedor de busca em Integrações.'))
+    elif using_model and pending:
         warnings.append('As lacunas restantes exigem séries históricas ou outros dados estruturados; esta consulta não encontrou campos compatíveis com a extração web.')
-    kept=list({(c['kind'],c['key']):copy.deepcopy(c) for c in old.get('candidates',[]) if c['status']=='accepted'}.values());old_sources=old.get('sources',[]);offset=max((s['id'] for s in old_sources),default=0)
+    replaced={(item['kind'],item['key']) for item in items}
+    still_missing={(f['kind'],f['key']):f['baseline'] for f in missing_fields}
+    kept={}
+    for item in old.get('candidates',[]):
+        key=item['kind'],item['key']
+        if item['status']=='accepted' or (item['status']=='pending' and key not in replaced and still_missing.get(key)==item['baseline']):
+            kept[(item['status'],*key)]=copy.deepcopy(item)
+    kept=list(kept.values());old_sources=old.get('sources',[]);offset=max((s['id'] for s in old_sources),default=0)
     for s in sources:s['id']+=offset
     for item in items:item['source_id']+=offset
     used={c['source_id'] for c in kept};all_sources=[s for s in old_sources if s['id'] in used]+sources
@@ -241,8 +328,21 @@ def run_company(app,aid,d,index):
     if str(app.DB_PATH)!=scope:raise ValueError('O banco mudou; pesquisa interrompida.')
     company_history.save(app,a,KIND,report,'Pesquisa de lacunas · fontes públicas e sugestões da IA para revisão')
     a=company_research.asset(app,aid);after,_=missing(app,a)
-    web=dict(sources=len(sources),pages_read=sum(s['kind']=='page_read' for s in sources)) if fields else None
     return dict(asset_id=aid,ticker=a['ticker'],before=len(before),after=len(after),proposals=len(items),received=received,warnings=report['warnings'],model=model,web=web)
+
+
+def evidence(app,path):
+    if not issuer_documents.LOCAL_EVIDENCE.fullmatch(path):
+        return None
+    aid=int(path.split('/')[-2])
+    with app.connect() as c:
+        saved=c.execute('SELECT data FROM snapshots WHERE asset_id=? AND kind=? AND instr(data,?)>0 ORDER BY id DESC LIMIT 1',
+                        (aid,KIND,path)).fetchone()
+    if saved:
+        for source in json.loads(saved['data'])['sources']:
+            if source['url']==path:
+                return f'{source["title"]}\n\n{source["content"]}\n'.encode('utf-8')
+    return None
 
 def review(app,d):
     from aporte_brasil.company import company_research

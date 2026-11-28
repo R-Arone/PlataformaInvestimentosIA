@@ -17,6 +17,8 @@ import urllib.request
 import zipfile
 
 CVM = 'https://dados.cvm.gov.br/dados/'
+B3_COTAHIST = 'https://bvmf.bmfbovespa.com.br/InstDados/SerHist/COTAHIST_D'
+ISIN = re.compile(r'\bBR[A-Z0-9]{9}\d\b', re.ASCII)
 _SHARED_ARCHIVES=None
 _ARCHIVE_LOCK=threading.Lock()
 
@@ -78,7 +80,7 @@ def tables(url, day, names, cnpj=None):
             # CVM files are ISO-8859-1. The iterator closes each member before the next one.
             with z.open(matches[0]) as member:
                 reader=csv.DictReader(io.TextIOWrapper(member, encoding='latin1'), delimiter=';')
-                out[label] = [r for r in reader if cnpj is None or digits(r.get('CNPJ_CIA',r.get('CNPJ_Fundo_Classe')))==cnpj]
+                out[label] = [r for r in reader if cnpj is None or digits(r.get('CNPJ_CIA') or r.get('CNPJ_Fundo_Classe') or r.get('CNPJ_Companhia'))==cnpj]
     return out
 
 
@@ -86,14 +88,60 @@ def fii_url(period, year):
     return CVM+f'FII/DOC/INF_{period.upper()}/DADOS/inf_{period}_fii_{year}.zip'
 
 
-def fii_identity(a, rows, day):
-    """B3 issuer code occurs in both ISIN and trading code; refuse ambiguous classes."""
+class FiiIdentityError(ValueError):
+    pass
+
+
+def b3_fii_isin(ticker, day):
+    """Confirm the full ticker in a recent B3 cash-market trading file."""
+    ticker_bytes = ticker.encode('ascii')
+    for offset in range(7):
+        session = day - timedelta(days=offset)
+        if session.weekday() >= 5:
+            continue
+        url = B3_COTAHIST + session.strftime('%d%m%Y') + '.ZIP'
+        record_prefix = session.strftime('01%Y%m%d').encode('ascii')
+        # Missing daily archives are normal on exchange holidays.
+        request = urllib.request.Request(url, headers={'User-Agent': 'AporteBrasil/1.0'})
+        try:
+            with urllib.request.urlopen(request, timeout=4) as response:
+                data = response.read(5_000_001)
+            if len(data) > 5_000_000:
+                continue
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                files = [f for f in z.infolist() if f.filename.upper().endswith('.TXT')]
+                if len(files) != 1 or files[0].file_size > 20_000_000:
+                    continue
+                with z.open(files[0]) as f:
+                    # COTAHIST fixed-width layout: session, ticker, market and ISIN.
+                    codes = {row[230:242].decode('ascii', 'replace') for row in f
+                             if len(row) >= 245 and row[:10] == record_prefix
+                             and row[12:24].strip() == ticker_bytes and row[24:27] == b'010'}
+        except (OSError, zipfile.BadZipFile, RuntimeError):
+            continue
+        if codes:
+            if len(codes) == 1 and ISIN.fullmatch(next(iter(codes))):
+                return codes.pop(), url
+            break
+    raise FiiIdentityError('A B3 não confirmou um ISIN único para o ticker nos pregões recentes.')
+
+
+def fii_identity(a, rows, day, exact_isin=None):
+    """Resolve a listed fund by ISIN and reject conflicting registrations."""
     if not re.fullmatch(r'[A-Z0-9]{4}11', a['ticker']): raise ValueError('Identidade do FII precisa de conferência do código de negociação.')
-    matches = [r for r in rows if str(r.get('Codigo_ISIN', '')).startswith('BR'+a['ticker'][:4]+'CTF')
-               and r.get('Mercado_Negociacao_Bolsa') in ('S', 'Sim') and r.get('Data_Referencia', '') <= day.isoformat()]
-    identities = {digits(r.get('CNPJ_Fundo_Classe')) for r in matches}
+    matches = []
+    for row in rows:
+        ref = row.get('Data_Referencia') or ''
+        if (str(row.get('Mercado_Negociacao_Bolsa') or '').strip().casefold() not in ('s', 'sim')
+                or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', ref) or ref > day.isoformat()):
+            continue
+        codes = {code for code in ISIN.findall(str(row.get('Codigo_ISIN') or '').upper())
+                 if (code == exact_isin if exact_isin else code.startswith('BR' + a['ticker'][:4] + 'CTF'))}
+        if len(codes) == 1:
+            matches.append({**row, 'Codigo_ISIN': codes.pop()})
+    identities = {digits(r.get('CNPJ_Fundo_Classe') or r.get('CNPJ_Fundo')) for r in matches}
     if len(identities) != 1 or not all(len(c) == 14 for c in identities):
-        raise ValueError('FII não identificado de forma única por emissor ISIN e CNPJ na CVM; nenhuma associação por nome foi feita.')
+        raise FiiIdentityError('A CVM não confirmou um único CNPJ para o ISIN do FII.')
     cnpj = identities.pop()
     existing = a.get('snapshots', {}).get('fii_reports', {}).get('data', {}).get('profile', {})
     if existing.get('cnpj') and existing['cnpj'] != cnpj: raise ValueError('CNPJ do FII mudou; confira a identidade antes de substituir a série.')
@@ -104,7 +152,7 @@ def selected(rows, cnpj, day):
     out = {}
     for r in rows:
         ref = r.get('Data_Referencia', '')
-        if digits(r.get('CNPJ_Fundo_Classe')) != cnpj or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', ref) or ref > day.isoformat(): continue
+        if digits(r.get('CNPJ_Fundo_Classe') or r.get('CNPJ_Fundo')) != cnpj or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', ref) or ref > day.isoformat(): continue
         key = (ref, int(r.get('Versao') or 0))
         out.setdefault(key, []).append(r)
     versions = {ref: max(v for d, v in out if d == ref) for ref, _ in out}
@@ -112,22 +160,40 @@ def selected(rows, cnpj, day):
 
 
 def fetch_fii(a, day):
-    current = tables(fii_url('mensal', day.year), day, {'general': '_geral_', 'monthly': '_complemento_', 'balance': '_ativo_passivo_'})
-    cnpj, identity = fii_identity(a, current.get('general', []), day)
-    payload = {'symbol': a['ticker'], 'profile': {'cnpj': cnpj, 'name': identity.get('Nome_Fundo_Classe', a['name']),
-        'segment': identity.get('Segmento_Atuacao', ''), 'mandate': identity.get('Mandato', ''), 'management': identity.get('Tipo_Gestao', ''),
-        'administrator': identity.get('Nome_Administrador', ''), 'isin': identity.get('Codigo_ISIN', ''),
-        'started': identity.get('Data_Funcionamento') or None}, 'monthly': [], 'quarterly': [], 'source_url': fii_url('mensal', day.year)}
     warnings = []
-    work = [('mensal', day.year-1), ('trimestral', day.year), ('trimestral', day.year-1)]
-    loaded = {('mensal', day.year): current}
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    work = [('mensal', day.year), ('mensal', day.year-1), ('trimestral', day.year), ('trimestral', day.year-1)]
+    loaded = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
         tasks = [(p, y, pool.submit(tables, fii_url(p,y), day,
-            {'monthly':'_complemento_','balance':'_ativo_passivo_'} if p=='mensal' else
+            {'general':'_geral_','monthly':'_complemento_','balance':'_ativo_passivo_'} if p=='mensal' else
             {'properties':f'inf_trimestral_fii_imovel_{y}.csv', 'portfolio':'_ativo_'+str(y), 'result':'_resultado_contabil_financeiro_', 'contracts':'_complemento_'})) for p,y in work]
         for p,y,task in tasks:
             try: loaded[p,y] = task.result()
             except ValueError as exc: warnings.append(f'CVM {p} {y}: {exc}')
+    current = loaded.get(('mensal', day.year), {}).get('general', [])
+    previous = loaded.get(('mensal', day.year-1), {}).get('general', [])
+    if not current and not previous:
+        raise ValueError('CVM: cadastros dos informes mensais indisponíveis; histórico anterior preservado.')
+    b3_source = ''
+    try:
+        cnpj, identity = fii_identity(a, current or previous, day)
+    except FiiIdentityError as exc:
+        try:
+            isin, b3_source = b3_fii_isin(a['ticker'], day)
+        except FiiIdentityError as b3_exc:
+            raise FiiIdentityError(f'{a["ticker"]}: {exc} {b3_exc}') from None
+        try:
+            cnpj, identity = fii_identity(a, current + previous, day, exact_isin=isin)
+        except FiiIdentityError as cvm_exc:
+            raise FiiIdentityError(f'{a["ticker"]}: {cvm_exc} ISIN confirmado na B3: {isin}.') from None
+    profile = {'cnpj': cnpj, 'name': identity.get('Nome_Fundo_Classe') or identity.get('Nome_Fundo') or a['name'],
+        'segment': identity.get('Segmento_Atuacao') or '', 'mandate': identity.get('Mandato') or '',
+        'management': identity.get('Tipo_Gestao') or '', 'administrator': identity.get('Nome_Administrador') or '',
+        'isin': identity['Codigo_ISIN'], 'started': identity.get('Data_Funcionamento') or None}
+    if b3_source:
+        profile['b3_source_url'] = b3_source
+    payload = {'symbol': a['ticker'], 'profile': profile, 'monthly': [], 'quarterly': [],
+               'source_url': fii_url('mensal', int(identity['Data_Referencia'][:4]))}
     for (period, year), data in loaded.items():
         url = fii_url(period, year)
         if period == 'mensal':

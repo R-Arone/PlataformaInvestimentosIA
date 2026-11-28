@@ -1,5 +1,6 @@
 """A source-only distribution starts empty and handles omitted local artifacts."""
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -33,6 +34,15 @@ class OptionalArtifactTests(unittest.TestCase):
             self.assertFalse(builder.availability()[0])
             with self.assertRaises(ValueError):
                 builder.start()
+
+    def test_installer_contains_the_portfolio_and_document_research_components(self):
+        root = Path(__file__).resolve().parents[1]
+        index = (root / 'static/index.html').read_text(encoding='utf-8')
+        resources = set(re.findall(r'(?:src|href)="/([^"/]+\.(?:js|css|svg))"', index))
+        self.assertIn('portfolio-evolution.js', resources)
+        self.assertLessEqual(resources, set(installer_builder.STATIC))
+        self.assertLessEqual({'aporte_brasil/portfolio/evolution.py', 'aporte_brasil/market/portfolio_history.py',
+                              'aporte_brasil/company/issuer_documents.py'}, installer_builder.MODULES)
 
 
 if __name__ == '__main__':

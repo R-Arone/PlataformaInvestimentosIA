@@ -70,9 +70,15 @@ def validate_snapshot(app,kind,d):
         return {**d,'items':sorted(items,key=lambda r:(r['date'],r['type'])),'source_url':url(app,d['source_url'])}
     if kind!='fii_reports' or set(d)!={'symbol','profile','monthly','quarterly','source_url'}:raise ValueError('Informe do FII inválido.')
     p=d['profile']
-    if not isinstance(p,dict) or set(p)!={'cnpj','name','segment','mandate','management','administrator','isin','started'}:raise ValueError('Identidade CVM incompleta.')
-    if not re.fullmatch(r'\d{14}',p['cnpj']) or not re.fullmatch('BR'+d['symbol'][:4]+r'CTF\d{3}',p['isin']):raise ValueError('ISIN/CNPJ não correspondem ao emissor do FII.')
-    p={k:app.text_value(v,300,k in ('name','cnpj','isin')) for k,v in p.items() if k!='started'}|{'started':p['started']}
+    required={'cnpj','name','segment','mandate','management','administrator','isin','started'}
+    if not isinstance(p,dict) or not required<=set(p)<=required|{'b3_source_url'}:raise ValueError('Identidade CVM incompleta.')
+    p={k:app.text_value(v,300,k in ('name','cnpj','isin','b3_source_url')) for k,v in p.items() if k!='started'}|{'started':p['started']}
+    b3_source=p.get('b3_source_url','')
+    if b3_source:
+        session=re.fullmatch(re.escape(public_reports.B3_COTAHIST)+r'(\d{2})(\d{2})(\d{4})\.ZIP',b3_source)
+        if not session or app.valid_date(f'{session[3]}-{session[2]}-{session[1]}')>app.today().isoformat():raise ValueError('Referência da B3 inválida.')
+    expected_isin=public_reports.ISIN if b3_source else re.compile('BR'+d['symbol'][:4]+r'CTF[A-Z0-9]{2}\d')
+    if not re.fullmatch(r'\d{14}',p['cnpj']) or not expected_isin.fullmatch(p['isin']):raise ValueError('ISIN/CNPJ não correspondem ao emissor do FII.')
     if p['started'] and app.valid_date(p['started'])>app.today().isoformat():raise ValueError('Funcionamento futuro.')
     out={**d,'profile':p,'source_url':url(app,d['source_url'])}
     for group,fields,limit in [('monthly',MONTHLY,36),('quarterly',QUARTER,12)]:
@@ -176,12 +182,21 @@ def save(app,a,kind,d,source):
                     merged[r['date']]={**old,**{k:v for k,v in r.items() if v is not None}} if old else dict(r)
                 d[group]=sorted(merged.values(),key=lambda r:r['date'])[-(36 if group=='monthly' else 12):]
         if kind=='fii_dividends' and previous:
-            merged={(r['date'],r['type']):r for r in previous['items']}
-            merged.update({(r['date'],r['type']):r for r in d['items']});d['items']=sorted(merged.values(),key=lambda r:r['date'])[-2000:]
+            if d['source_url'].startswith('https://finance.yahoo.com/') and any(not r['estimated'] for r in previous['items']):
+                # Yahoo dates are ex-dates. The same payment can have two different dates across these sources.
+                return False
+            replace_yahoo=previous['source_url'].startswith('https://finance.yahoo.com/') and not d['source_url'].startswith('https://finance.yahoo.com/')
+            merged={(r['date'],r['type']):r for r in previous['items'] if not replace_yahoo or not r['estimated']}
+            for r in d['items']:
+                key=(r['date'],r['type'])
+                if not r['estimated'] or key not in merged or merged[key]['estimated']:
+                    merged[key]=r
+            d['items']=sorted(merged.values(),key=lambda r:r['date'])[-2000:]
         refs=[r['date'] for g in ('monthly','quarterly','items') for r in d.get(g,[])]
         ref=max(refs) if refs else d.get('asof',app.today().isoformat())
         app.add_snapshot(c,a['id'],kind,d,source,ref)
         app.log_source(c,kind+'_'+str(a['id']),a['ticker']+' · pesquisa de FII',d.get('source_url',''),asof=ref)
+    return True
 
 
 def refresh(app,a):
@@ -189,7 +204,7 @@ def refresh(app,a):
     with app.connect() as c:token=app.settings(c).get('brapi_token') or os.getenv('BRAPI_TOKEN','')
     from aporte_brasil.market import extra_sources
     # The dossier refresh must fetch the current price too, without requiring a global update.
-    groups={}
+    groups={};failures={}
     with ThreadPoolExecutor(max_workers=3) as pool:
         tasks=[('quote',pool.submit(app.fetch_stock,a,'quote',token)),
                ('indicators',pool.submit(app.fetch_fii,a,app.request_json,token,app.valid_date,app.clean,app.today)),
@@ -203,17 +218,27 @@ def refresh(app,a):
                 else:
                     kind,data,ref=result;groups[kind]=(data,ref,'brapi · '+('fii/indicators' if key=='indicators' else 'stocks/quote'))
             except (ValueError,KeyError,TypeError) as exc:
-                if key!='yahoo':warnings.append(key+': '+(str(exc) if isinstance(exc,ValueError) else 'Fonte sem formato reconhecido.'))
+                failures[key]=str(exc) if isinstance(exc,ValueError) else 'Fonte sem formato reconhecido.'
+    if 'quote' not in groups:
+        detail=' · '.join(f'{label}: {failures[key]}' for key,label in [('yahoo','Yahoo'),('quote','brapi')] if key in failures)
+        warnings.append('Cotação indisponível nas fontes consultadas.'+(f' {detail}' if detail else ''))
     with app.WRITE_LOCK,app.connect() as c:
         owner=c.execute('SELECT ticker,asset_type FROM assets WHERE id=? AND archived=0',(a['id'],)).fetchone()
         if not owner or owner['ticker']!=a['ticker'] or owner['asset_type']!='fii':raise ValueError('O FII mudou durante a consulta.')
         for kind,(data,ref,source) in groups.items():
             app.add_snapshot(c,a['id'],kind,data,source,ref);received.append(kind)
             app.log_source(c,'asset_'+str(a['id'])+'_'+kind,a['ticker']+' · '+kind,extra_sources.source_url(source,a['ticker']) or 'https://brapi.dev/docs/fiis/indicadores',asof=ref)
+    public_nav=False
     try:
         payload,errors=public_reports.fetch_fii(a,app.today());save(app,a,'fii_reports',payload,'CVM · informes mensais e trimestrais')
+        public_nav=bool(payload['monthly']) and (payload['monthly'][-1]['nav'] or 0)>0
         received.append('fii_reports');warnings.extend(errors)
+        if not payload['monthly'] and not payload['quarterly']:
+            warnings.append('CVM: cadastro confirmado, mas sem informes mensais ou trimestrais para o CNPJ.')
     except (ValueError,KeyError,TypeError) as exc:warnings.append(str(exc) if isinstance(exc,ValueError) else 'Formato CVM não reconhecido; histórico anterior preservado.')
+    if 'statistics' not in groups and not public_nav:
+        detail=f' brapi: {failures["indicators"]}.' if 'indicators' in failures else ''
+        warnings.append('Indicadores: VPA indisponível nos informes consultados.'+detail)
     try:
         query=urllib.parse.urlencode({'symbols':a['ticker'],'startDate':str(app.today().year-5)+'-01-01','endDate':app.today().isoformat()})
         raw=app.request_json('https://brapi.dev/api/v2/fii/dividends?'+query,token)
@@ -232,20 +257,25 @@ def refresh(app,a):
         save(app,a,'fii_dividends',{'symbol':a['ticker'],'items':list(events.values()),'source_url':'https://brapi.dev/docs/fiis/dividendos'},'brapi · rendimentos de FIIs')
         received.append('fii_dividends')
     except (ValueError,KeyError,TypeError) as exc:
-        warnings.append('Rendimentos brapi: '+(str(exc) if isinstance(exc,ValueError) else 'Fonte sem formato reconhecido.')+' Dados detalhados podem exigir plano Pro; tentando a série pública Yahoo.')
         try:
-            events,prices,splits=public_reports.market_dividends(app,a)
+            events,_,_=public_reports.market_dividends(app,a)
             if not events:raise ValueError('Sem eventos públicos de rendimentos.')
             items=[{'date':ref,'amount':amount,'type':'RENDIMENTO','estimated':True} for ref,amount in events.items()]
-            save(app,a,'fii_dividends',{'symbol':a['ticker'],'items':items,'source_url':'https://finance.yahoo.com/quote/'+a['ticker']+'.SA/history/'},'Yahoo · eventos de proventos por data ex, pagamentos/amortizações a conferir')
-            received.append('fii_dividends')
-        except (ValueError,KeyError,TypeError) as fallback:warnings.append('Rendimentos Yahoo: '+(str(fallback) if isinstance(fallback,ValueError) else 'Sem eventos reconhecidos.'))
+            if save(app,a,'fii_dividends',{'symbol':a['ticker'],'items':items,'source_url':'https://finance.yahoo.com/quote/'+a['ticker']+'.SA/history/'},'Yahoo · eventos de proventos por data ex, pagamentos/amortizações a conferir'):
+                received.append('fii_dividends')
+                warnings.append('Proventos obtidos no Yahoo pela data ex. Datas de pagamento e amortizações precisam de confirmação.')
+            else:
+                warnings.append('Pagamentos já confirmados foram preservados. O Yahoo retornou apenas eventos por data ex.')
+        except (ValueError,KeyError,TypeError) as fallback:
+            primary=str(exc) if isinstance(exc,ValueError) else 'Fonte sem formato reconhecido.'
+            public=str(fallback) if isinstance(fallback,ValueError) else 'Sem eventos reconhecidos.'
+            warnings.append(f'Rendimentos indisponíveis. Yahoo: {public} · brapi: {primary}')
     try:
         from aporte_brasil.company import multiple_history
         received.extend(multiple_history.refresh(app,a)['received'])
     except (ValueError,KeyError,TypeError) as exc:warnings.append('Histórico de preços para P/VP e DY: '+(str(exc) if isinstance(exc,ValueError) else 'Formato da fonte não reconhecido; dados anteriores preservados.'))
     with app.WRITE_LOCK,app.connect() as c:
-        app.write_cache(c,'fii_attempt_'+str(a['id']),{'at':app.now(),'warnings':warnings})
+        app.write_cache(c,'fii_attempt_'+str(a['id']),{'at':app.now(),'received':received,'warnings':warnings})
     return {'received':received,'warnings':warnings}
 
 

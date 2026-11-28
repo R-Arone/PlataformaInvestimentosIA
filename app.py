@@ -1826,6 +1826,11 @@ class Handler(BaseHTTPRequestHandler):
             status=VAULT.status(self.session_token()) if VAULT is not None else {'initialized':True,'authenticated':True,'encrypted':False}
             return self.respond({**status,'csrf':CSRF,'version':APP_VERSION})
         if path.startswith('/api/') and not self.authenticated():return self.respond({'error':'Desbloqueie sua carteira com a senha local.','code':'locked'},401)
+        if path.startswith('/api/issuer/evidence/'):
+            from aporte_brasil.company.company_completion import evidence
+            excerpt=evidence(sys.modules[__name__],path)
+            if excerpt is None:return self.respond({'error':'Trecho da evidência não encontrado.'},404)
+            return self.respond(excerpt,content_type='text/plain; charset=utf-8')
         if path == '/api/state':
             return self.respond(state())
         if path == '/api/portfolio/evolution':

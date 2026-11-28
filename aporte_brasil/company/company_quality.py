@@ -17,6 +17,9 @@ def validate_snapshot(app, data):
     if not isinstance(data['facts'], dict) or set(data['facts']) - set(FACT_FIELDS):
         raise ValueError('Informação qualitativa não reconhecida.')
     def source(value):
+        from aporte_brasil.company.issuer_documents import LOCAL_EVIDENCE
+        if isinstance(value,str) and LOCAL_EVIDENCE.fullmatch(value):
+            return value
         url = app.validate_url(value)
         if not url: raise ValueError('Informe a fonte da evidência.')
         return url

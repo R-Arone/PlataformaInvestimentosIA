@@ -32,7 +32,7 @@ STATIC = (
     'themes.css', 'themes.js', 'us.js', 'valuation-choice.js',
 )
 PACKAGING = ('Instalar.cmd', 'Install.ps1', 'Uninstall.ps1', 'LEIA-ME.txt')
-EXCLUDED = ('torch', 'transformers', 'chronos', 'numpy', 'scipy', 'pandas',
+EXCLUDED = ('ddgs', 'torch', 'transformers', 'chronos', 'numpy', 'scipy', 'pandas',
             'matplotlib', 'PIL', 'IPython', 'pytest', 'tkinter')
 NAME = re.compile(r'AporteBrasil-Instalador-Windows-v([1-9]\d{0,3})-([0-9]{8}-[0-9]{6}-[a-f0-9]{8})\.zip\Z')
 PRIVATE_EXT = {'.aporteb', '.db', '.sqlite', '.sqlite3', '.xlsx', '.xls', '.csv',
@@ -110,7 +110,8 @@ def run(command, cwd, env, log, timeout=1200):
 def compiler_command(python, source, work):
     command = [str(python), '-m', 'PyInstaller', '--noconfirm', '--clean', '--onedir',
                '--windowed', '--noupx', '--name', 'AporteBrasil', '--collect-all', 'cryptography',
-               '--collect-data', 'tzdata', '--add-data', str(source/'static')+os.pathsep+'static',
+               '--collect-data', 'tzdata', '--collect-all', 'pypdf',
+               '--add-data', str(source/'static')+os.pathsep+'static',
                '--distpath', str(work/'dist'), '--workpath', str(work/'compile'),
                '--specpath', str(work/'spec')]
     for module in EXCLUDED:
@@ -231,6 +232,12 @@ class Builder:
                 self.update(detail='Preparando o compilador público; requer internet na primeira geração…')
                 run([str(python), '-m', 'pip', '--isolated', 'install', '--disable-pip-version-check',
                      '--target', str(self.root/'build-tools'), 'pyinstaller==6.20.0'], source, env, log, 600)
+            try:
+                run([str(python), '-c', 'import pypdf'], source, env, log, 45)
+            except ValueError:
+                self.update(detail='Preparando a biblioteca de leitura de PDF…')
+                run([str(python), '-m', 'pip', '--isolated', 'install', '--disable-pip-version-check',
+                     '--target', str(self.root/'build-tools'), 'pypdf>=6,<8'], source, env, log, 600)
             self.update(step=3, detail='Montando o aplicativo Windows. Esta etapa pode levar alguns minutos…')
             run(compiler_command(python, source, work), source, env, log)
             self.update(step=4, detail='Incluindo o instalador e conferindo os arquivos…')

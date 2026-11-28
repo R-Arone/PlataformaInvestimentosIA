@@ -23,7 +23,7 @@ render=function(){
   $('.header-actions').insertAdjacentHTML('afterbegin',button('integrations-open','Integrações','secondary','id="open-integrations"'));
   placePhoneTools();
  }
- if(view==='settings'){const section=$('.ollama-settings');if(section){$('h2',section).textContent='Integrações · IA, busca e fontes';section.insertAdjacentHTML('afterbegin',`<div class="integration-summary"><span>Ollama / LLM: ${esc(S.ai.settings.model||'seleção automática de modelo')}</span><span>Busca web: ${S.ai.settings.has_search_key?'chave cadastrada':'chave ainda não cadastrada'}</span><span>brapi: ${S.settings.has_token?'chave configurada':'fontes gratuitas e consulta pública disponíveis'}</span></div>`);}}
+ if(view==='settings'){const section=$('.ollama-settings');if(section){$('h2',section).textContent='Integrações · IA, busca e fontes';section.insertAdjacentHTML('afterbegin',`<div class="integration-summary"><span>Ollama / LLM: ${esc(S.ai.settings.model||'seleção automática de modelo')}</span><span>Busca web: ${esc(aiWebStatus(S.ai.settings))}</span><span>brapi: ${S.settings.has_token?'chave configurada':'fontes gratuitas e consulta pública disponíveis'}</span></div>`);}}
  if(view==='long-term'){const f=$('#long-term-form');if(f)scenarioControls(f);}
 };
 document.addEventListener('change',e=>{if(e.target.form?.id==='long-term-form'&&e.target.name==='mode'){const f=e.target.form;contextModeHint(f);$('.contribution-scenario',f).hidden=e.target.value!=='scenario';}});

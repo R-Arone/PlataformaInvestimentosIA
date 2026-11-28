@@ -251,7 +251,7 @@ Na barra superior, **Bloquear carteira** continua disponível diretamente. **Rei
 
 Carteira e Analisar ativos voltam a mostrar nota de qualidade, preço de referência aplicável e fatores associados. **Analisar todos os ativos** executa uma rodada com avaliação própria de empresas, FIIs e ETFs, mostrando pendências por produto. Em Mercado, **Analisar todos os setores** permite consultar o catálogo inteiro ou apenas os setores acompanhados, com notícias, indicadores e interpretação opcional por IA local com fontes.
 
-Em Aportar, **Atualizar indicadores** inclui juros brasileiros e americanos, inflação e commodities com data e frequência. **Analisar cenário atual** traz a leitura setorial para revisar o aporte. A pesquisa ampliada depende da chave de busca configurada e não envia posições ou valores. O contexto não altera automaticamente os pesos da alocação; a influência numérica dos modelos de preços é mostrada separadamente.
+Em Aportar, **Atualizar indicadores** inclui juros brasileiros e americanos, inflação e commodities com data e frequência. **Analisar cenário atual** traz a leitura setorial para revisar o aporte. A pesquisa ampliada usa o provedor de busca escolhido em Integrações e envia apenas a pergunta econômica. O contexto não altera automaticamente os pesos da alocação; a influência numérica dos modelos de preços é mostrada separadamente.
 
 O dossiê da empresa inclui relações com atrasos fixos, comparações descritivas de subida/queda, amostras e intervalos, sem selecionar o atraso mais favorável. Veja [método e limitações](LONGO_PRAZO.md).
 
@@ -267,7 +267,9 @@ Em **Configurações → Cores e acessibilidade**, ative o modo daltônico: cian
 
 ## Preenchimento geral de dados e origem da pesquisa
 
-Use **Completar dados das empresas** na lista ou **Completar dados faltantes** no checklist. O fluxo consulta os históricos públicos e pode pesquisar os campos restantes com IA local e busca configurada. Propostas têm trecho, fonte e período; podem ser editadas e revisadas em lote antes de entrar nos critérios. A marca **✦ Pesquisa IA** distingue origem revisada e alterações suas. Registros manuais são preservados e fontes indisponíveis continuam sinalizadas.
+Use **Completar dados das empresas** na lista ou **Completar dados faltantes** no checklist. Com históricos públicos e IA local selecionados, o fluxo consulta os dados estruturados, tenta documentos da CVM para ações brasileiras identificadas e usa o buscador configurado para as lacunas restantes. Propostas têm trecho, fonte e período e podem ser revisadas em lote antes de entrar nos critérios. A marca **✦ Pesquisa IA** identifica a origem. Registros manuais são preservados.
+
+No checklist de uma empresa, **Analisar link ou PDF** usa o modelo local com um link público ou um PDF com texto selecionável de até 5 MB e 120 páginas. Em PDFs, a fonte indica a página. Para anexos, o app guarda localmente os trechos consultados e descarta o arquivo completo após a leitura. Confira as sugestões em **Revisar pesquisa e fontes**.
 
 A qualidade destaca os critérios comprovados sobre o total aplicável, junto da cobertura: sem dados e critério negativo são situações diferentes. A prioridade de aporte mantém a base conservadora e os bloqueios. Nos fatores associados, positivo/negativo têm cores próprias; ausência de evidência fica neutra. O modo daltônico usa **ciano e roxo**, incluindo gráficos e correlações. Veja [método, fontes e limitações](LONGO_PRAZO.md).
 
@@ -283,12 +285,18 @@ Em **Aportar → Está barato?**, escolha Automático, Bazin, Graham ou outro m�
 
 **Preencher automaticamente** consulta fontes públicas e, quando configurada, a busca com IA. O cadastro CVM completa constituição jurídica e controle por CNPJ confirmado na B3; sugestões interpretativas vêm com trecho, fonte e marca ✦ para revisão em lote. Campos existentes são preservados.
 
-**Configurações → Ollama · pesquisa e análises** permite detectar modelos, escolher o modelo local e cadastrar a chave do Ollama Web Search. A análise roda pela conexão local; a busca na internet exige a chave da conta Ollama. As notas e os modelos estatísticos mantêm seus próprios cálculos. Veja [métodos e limitações](LONGO_PRAZO.md).
+**Integrações → IA local e pesquisa na internet** permite escolher o modelo local e o provedor de busca. Para usar **DuckDuckGo (DDGS)** sem chave no projeto Windows, instale o pacote no Python do app:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install "ddgs>=9.10,<10"
+```
+
+Reinicie o AporteBrasil, selecione **DuckDuckGo (DDGS)**, salve e clique em **Testar busca na internet**. **Testar resposta do modelo** verifica o Ollama local separadamente. O DDGS retorna links e trechos, e o app tenta ler páginas HTML e texto para fundamentar as propostas de preenchimento. Se a leitura falhar, a fonte aparece como trecho de busca. A dependência DDGS é opcional e fica fora do APK e do instalador Windows. O **Ollama Web Search** continua disponível com a chave da conta. Veja [métodos e limitações](LONGO_PRAZO.md).
 
 
 ## Integrações, cobertura e cenários no aporte
 
-**Integrações**, na barra superior, abre diretamente a configuração do Ollama, modelo local, chave de busca web e estado das fontes. A internet usa o Ollama Web Search / Web Fetch; a análise usa a conexão local configurada.
+**Integrações**, na barra superior, abre diretamente a configuração do modelo local, do provedor de busca e o estado das fontes de dados.
 
 A qualidade passa a destacar **critérios comprovados / total**, com cobertura e contagens separadas de atendidos, reprovados e sem informação. Três positivos em vinte critérios mostram **3/20 comprovados, cobertura 15%, análise inconclusiva**, sem sugerir 100% de segurança.
 

@@ -1,4 +1,5 @@
 """Missing evidence stays distinct from failures and unreviewed AI never sets a fact."""
+import base64
 import copy
 from datetime import date
 import io
@@ -11,7 +12,9 @@ import zipfile
 from aporte_brasil.company import company_completion as completion
 from aporte_brasil.company import company_quality as quality
 from aporte_brasil.company import company_history
+from aporte_brasil.company import company_registry
 from aporte_brasil.company import company_research
+from aporte_brasil.company import issuer_documents
 from aporte_brasil.company import public_reports
 from aporte_brasil.ai import market_ai
 from aporte_brasil.portfolio import long_term
@@ -80,6 +83,92 @@ class CompletionTests(unittest.TestCase):
             items,_,errors,_=completion.propose(app,a,[field])
         self.assertFalse(items);self.assertTrue(errors)
 
+    def test_attached_pdf_proposes_and_keeps_the_cited_page_after_review(self):
+        from pypdf import PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        aid=self.asset()
+        quote='Empresa fundada em 1900, conforme seu relatorio institucional.'
+        writer=PdfWriter()
+        writer.add_blank_page(width=300, height=200)
+        page=writer.add_blank_page(width=300, height=200)
+        font=DictionaryObject({NameObject('/Type'):NameObject('/Font'),
+                               NameObject('/Subtype'):NameObject('/Type1'),
+                               NameObject('/BaseFont'):NameObject('/Helvetica')})
+        page[NameObject('/Resources')]=DictionaryObject({NameObject('/Font'):DictionaryObject({NameObject('/F1'):font})})
+        stream=DecodedStreamObject()
+        stream.set_data(f'BT /F1 10 Tf 12 100 Td ({quote}) Tj ET'.encode())
+        page.replace_contents(stream)
+        buffer=io.BytesIO()
+        writer.write(buffer)
+        payload=dict(asset_ids=[aid],refresh_public=False,use_ai=False,
+                     document=dict(filename='relatorio.pdf',pdf=base64.b64encode(buffer.getvalue()).decode()))
+        raw=dict(kind='fact',key='founded_year',value_json='1900',asof=app.today().isoformat(),source_id=1,
+                 quote=quote,note='Fundação declarada no relatório.')
+        with patch.object(market_ai,'research') as search, \
+             patch.object(market_ai,'generate',return_value=({'items':[raw]},'Sintético')):
+            completion.run(app,completion.validate_request(app,payload))
+        search.assert_not_called()
+        a=company_research.asset(app,aid)
+        report=a['company_research']['completion']
+        candidate,=report['candidates']
+        source,=report['sources']
+        self.assertIn('p. 2',source['title'])
+        self.assertEqual(candidate['status'],'pending')
+        self.assertIsNone(completion.current(app,a,'fact','founded_year'))
+        self.assertRegex(source['url'],issuer_documents.LOCAL_EVIDENCE)
+        completion.review(app,dict(asset_id=aid,items=[dict(id=candidate['id'],value=1900,note=candidate['note'])]))
+        saved=completion.current(app,company_research.asset(app,aid),'fact','founded_year')
+        self.assertEqual(saved['source_url'],source['url'])
+        self.assertIn(quote,completion.evidence(app,source['url']).decode())
+
+        with patch.object(issuer_documents.ddgs_search,'fetch_document',
+                          return_value=(buffer.getvalue(),'https://example.org/final.pdf')):
+            linked=issuer_documents.readings(app,aid,{'url':'https://example.org/relatorio'},['fundação'])
+        self.assertEqual(linked[0]['url'],'https://example.org/final.pdf#page=2')
+
+    def test_official_extraction_survives_complementary_search_failure(self):
+        aid=self.asset();a=company_research.asset(app,aid)
+        source=self.report(aid)['sources'][0]
+        raw=dict(kind='fact',key='founded_year',value_json='1900',asof=app.today().isoformat(),source_id=1,
+                 quote=source['content'],note='Fundação declarada no relatório.')
+        fields=[dict(kind='fact',key=key,label=key,baseline=completion.digest(None))
+                for key in ('founded_year','innovation')]
+        trace={}
+        with patch.object(issuer_documents,'official_links',return_value=[(source['url'],source['title'])]), \
+             patch.object(issuer_documents,'readings',return_value=[source]), \
+             patch.object(market_ai,'generate',return_value=({'items':[raw]},'Sintético')), \
+             patch.object(market_ai,'research',side_effect=ValueError('Busca indisponível.')) as search:
+            proposals,sources,warnings,_=completion.propose(app,a,fields,web=trace,official=True)
+        self.assertEqual([(p['key'],p['source_id']) for p in proposals],[('founded_year',1)])
+        self.assertEqual(sources,[source])
+        self.assertEqual(trace['official_pages'],1)
+        self.assertIn('Busca indisponível',warnings[0])
+        self.assertNotIn('fundação',str(search.call_args.kwargs['queries']))
+
+    def test_cvm_catalog_matches_cnpj_and_selects_documents_by_pending_topic(self):
+        cnpj='07628528000159'
+        asset=dict(asset_type='stock',verified=True,
+                   snapshots={'issuer_profile':{'data':{'cnpj':cnpj}}})
+        filename=f'ipe_cia_aberta_{app.today().year}.csv'
+        delivered=app.today().isoformat()
+        host='https://www.rad.cvm.gov.br/ENET/'
+        rows=[('Estatuto Social',cnpj,1,host+'estatuto.pdf'),
+              ('Carta Anual de Governança Corporativa',cnpj,2,host+'carta.pdf'),
+              ('Relatório de Sustentabilidade',cnpj,1,host+'relatorio.pdf'),
+              ('Política de Dividendos',cnpj,1,host+'politica.pdf'),
+              ('Política de Dividendos','07429555000172',3,host+'outra.pdf')]
+        table='Categoria;CNPJ_Companhia;Versao;Data_Entrega;Link_Download\n'+''.join(
+            f'{category};{issuer};{version};{delivered};{link}\n' for category,issuer,version,link in rows)
+        buffer=io.BytesIO()
+        with zipfile.ZipFile(buffer,'w') as z:
+            z.writestr(filename,table.encode('latin1'))
+        with patch.object(public_reports,'company_identity',return_value=cnpj), \
+             patch.object(public_reports,'archive',return_value=buffer.getvalue()) as archive:
+            documents=issuer_documents.official_links(app,asset,{'good_management','innovation','dividend_payments'})
+        archive.assert_called_once()
+        self.assertEqual([link for link,_ in documents],[host+'carta.pdf',host+'relatorio.pdf',host+'politica.pdf'])
+
     def test_web_sources_are_kept_when_only_snippets_exist_or_local_inference_fails(self):
         aid=self.asset();a=company_research.asset(app,aid);source=self.report(aid)['sources'][0]
         field=dict(kind='fact',key='founded_year',label='Fundação',baseline=completion.digest(None))
@@ -101,6 +190,43 @@ class CompletionTests(unittest.TestCase):
         infer.assert_not_called();a=company_research.asset(app,aid);self.assertFalse(a['company_research']['completion']['candidates'])
         with app.connect() as c:batch=app.read_cache(c,'issuer_completion_batch',{})
         self.assertFalse(batch['running']);self.assertEqual(batch['rows'][0]['before'],batch['rows'][0]['after'])
+        self.assertEqual(batch['rows'][0]['web']['status'],'not_requested')
+
+    def test_completion_reports_a_ddgs_search_and_keeps_unreviewed_evidence_after_retry(self):
+        aid=self.asset();request=dict(asset_ids=[aid],refresh_public=False,use_ai=True)
+        source=self.report(aid)['sources'][0]
+        documents=[dict(title=f'Resultado {i}',url=f'https://example.org/company/{i}') for i in range(3)]
+        with app.connect() as c:app.write_cache(c,'ai_settings',{'search_provider':'ddgs'})
+        def searches(query):
+            if 'história institucional' in query:raise ValueError('Busca por histórico indisponível.')
+            if 'formulário de referência' in query:return documents
+            return []
+        def pages(url):
+            if url != documents[-1]['url']:raise ValueError('Página indisponível.')
+            return 'Conteúdo da página. '*110+source['content']
+        raw=dict(kind='fact',key='founded_year',value_json='1900',asof=app.today().isoformat(),source_id=3,
+                 quote=source['content'],note='Fundação documentada no texto público da empresa.')
+        with patch.object(market_ai.ddgs_search,'search',side_effect=searches) as search, \
+             patch.object(market_ai.ddgs_search,'fetch',side_effect=pages) as fetch, \
+             patch.object(market_ai,'generate',return_value=({'items':[raw]},'Sintético')):
+            completion.run(app,request)
+        with app.connect() as c:row=app.read_cache(c,'issuer_completion_batch',{})['rows'][0]
+        self.assertEqual(row['web'],dict(status='proposals',provider=market_ai.SEARCH_PROVIDERS['ddgs'],
+                                        attempted=search.call_count,sources=3,pages_read=1))
+        self.assertEqual(fetch.call_count,3)
+        first=company_research.asset(app,aid)['company_research']['completion']['candidates'][0]
+        self.assertEqual(first['status'],'pending')
+        with patch.object(market_ai.ddgs_search,'search',side_effect=ValueError('Busca indisponível.')), \
+             patch.object(market_ai,'generate') as model:
+            completion.run(app,request)
+        model.assert_not_called()
+        with app.connect() as c:row=app.read_cache(c,'issuer_completion_batch',{})['rows'][0]
+        self.assertEqual((row['web']['status'],row['web']['sources'],row['proposals']),('search_failed',0,0))
+        self.assertGreater(row['web']['attempted'],0)
+        candidate=company_research.asset(app,aid)['company_research']['completion']['candidates'][0]
+        self.assertEqual(candidate,first)
+        completion.review(app,dict(asset_id=aid,items=[dict(id=candidate['id'],value=1900,note=candidate['note'])]))
+        self.assertEqual(completion.current(app,company_research.asset(app,aid),'fact','founded_year')['value'],1900)
 
     def test_strict_request_and_year_only_foundation(self):
         aid=self.asset();d=dict(asset_ids=[aid],refresh_public=True,use_ai=False)
@@ -125,6 +251,25 @@ class CompletionTests(unittest.TestCase):
         with patch.object(public_reports,'fetch_company') as automatic,patch.object(company_history,'fetch_profile',side_effect=ValueError('Sem perfil')),patch.object(company_history,'fetch_market',side_effect=ValueError('Sem mercado')),patch.object(public_reports,'company_dividends',side_effect=ValueError('Sem proventos')):
             result=completion.refresh_public(app,company_research.asset(app,aid))
         automatic.assert_not_called();self.assertEqual(company_research.asset(app,aid)['snapshots']['issuer_statements']['data'],before)
+
+    def test_public_completion_checks_tag_along_with_verified_b3_listing(self):
+        aid=self.asset('AGRO3');a=company_research.asset(app,aid)
+        cnpj='07628528000159'
+        listing={'results':[{'issuingCompany':'AGRO','status':'A','codeCVM':'20036','cnpj':cnpj}]}
+        detail={'issuingCompany':'AGRO','code':'AGRO3','cnpj':cnpj,'market':'Novo Mercado'}
+        with patch.object(app,'request_json',side_effect=[listing,detail]) as b3, \
+             patch.object(company_history,'fetch_profile',side_effect=ValueError('Sem perfil')), \
+             patch.object(company_history,'fetch_market',side_effect=ValueError('Sem mercado')), \
+             patch.object(public_reports,'fetch_company',side_effect=ValueError('Sem balanço')), \
+             patch.object(public_reports,'company_dividends',side_effect=ValueError('Sem proventos')), \
+             patch.object(company_registry,'fill',return_value=[]):
+            result=completion.refresh_public(app,a)
+        self.assertIn('issuer_governance',result['received'])
+        self.assertEqual(b3.call_count,2)
+        current=company_research.asset(app,aid)['company_research']
+        self.assertEqual(current['governance']['data']['tag_along'],100)
+        check=next(c for g in current['study']['groups'] for c in g['checks'] if c['key']=='tag_along')
+        self.assertEqual(check['status'],'pass')
 
     def test_one_company_failure_does_not_stop_the_selection(self):
         first=self.asset();second=self.asset('EFGH3');row=dict(asset_id=second,ticker='EFGH3',before=5,after=4,proposals=0,received=[],warnings=[])

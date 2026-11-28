@@ -1,9 +1,11 @@
 """Issuer identity, FII applicability, original periods and incomplete public disclosures."""
 import copy
 from datetime import date,timedelta
+import io
 import json
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import test_app as baseline
 from aporte_brasil.company import fii_research as fii
@@ -91,6 +93,33 @@ class FiiResearchTests(unittest.TestCase):
         self.assertEqual(reports.fii_identity({'ticker':'TEST11'},[d],app.today())[0],'12345678000195')
         for rows in ([{**d,'Codigo_ISIN':'BRABCDCTF001'}],[d,{**d,'CNPJ_Fundo_Classe':'11111111000111'}],[{**d,'Mercado_Negociacao_Bolsa':'N'}]):
             with self.assertRaises(ValueError):reports.fii_identity({'ticker':'TEST11'},rows,app.today())
+
+    def test_fii_with_changed_ticker_uses_exact_b3_isin_and_keeps_cvm_cnpj(self):
+        a=self.asset();day=app.today()
+        session=next(day-timedelta(days=n) for n in range(3) if (day-timedelta(days=n)).weekday()<5)
+        member=bytearray(b' '*245)
+        member[:10]=session.strftime('01%Y%m%d').encode('ascii')
+        member[12:18]=b'TEST11';member[24:27]=b'010';member[230:242]=b'BRANTGCTF005'
+        archive=io.BytesIO()
+        with zipfile.ZipFile(archive,'w') as z:
+            z.writestr('COTAHIST.TXT',member+b'\r\n')
+        row={'Codigo_ISIN':'brantgctf005','Nome_Fundo_Classe':'Fundo fictício','CNPJ_Fundo_Classe':'12.345.678/0001-95',
+             'Mercado_Negociacao_Bolsa':' sim ','Data_Referencia':self.day,'Versao':'1'}
+        monthly={'general':[row], 'monthly':[{**row,'Valor_Patrimonial_Cotas':'100'}]}
+        def tables(url,*args):
+            return monthly if url == reports.fii_url('mensal',day.year) else {}
+        with patch.object(reports,'tables',side_effect=tables), patch.object(reports.urllib.request,'urlopen',return_value=io.BytesIO(archive.getvalue())):
+            data,warnings=reports.fetch_fii(a,day)
+        fii.save(app,a,'fii_reports',data,'CVM')
+        saved=app.state()['assets'][0]['fii_research']['reports']['data']
+        self.assertEqual(saved['profile']['isin'],'BRANTGCTF005')
+        self.assertEqual(saved['profile']['cnpj'],'12345678000195')
+        self.assertEqual(saved['monthly'][0]['nav'],100)
+        self.assertEqual(saved['profile']['b3_source_url'],reports.B3_COTAHIST+session.strftime('%d%m%Y')+'.ZIP')
+        with self.assertRaises(ValueError):
+            reports.fii_identity(a,[row,{**row,'CNPJ_Fundo_Classe':'11111111000111'}],day,exact_isin='BRANTGCTF005')
+        del data['profile']['b3_source_url']
+        with self.assertRaises(ValueError):fii.validate_snapshot(app,'fii_reports',data)
 
     def test_partial_query_preserves_old_fields_periods_and_backup_identity(self):
         a=self.saved();d=fixture();d['monthly']=d['monthly'][-1:];d['monthly'][0]['nav']=None;d['quarterly']=[]
@@ -201,7 +230,25 @@ class FiiResearchTests(unittest.TestCase):
         self.assertIn('fii_dividends',result['received'])
         event=app.state()['assets'][0]['fii_research']['dividends']['data']['items'][0]
         self.assertTrue(event['estimated']);self.assertEqual(event['amount'],1)
-        self.assertTrue(any('Sem eventos históricos' in w for w in result['warnings']))
+        self.assertTrue(any('data ex' in w for w in result['warnings']))
+
+    def test_public_fii_data_recover_without_an_authenticated_brapi(self):
+        a=self.asset()
+        confirmed={'date':self.day,'amount':1,'type':'RENDIMENTO','estimated':False}
+        fii.save(app,a,'fii_dividends',{'symbol':'TEST11','items':[confirmed],'source_url':'https://example.org/events'},'Fixture')
+        denied=ValueError('Chave ausente ou inválida')
+        quote={'quote':({'price':90,'change':None},self.day,'Yahoo Finance · chart/TEST11.SA')}
+        with patch.object(reports,'fetch_fii',return_value=(fixture(),[])), patch.object(app,'fetch_stock',side_effect=denied),\
+             patch.object(app,'fetch_fii',side_effect=denied), patch('aporte_brasil.market.extra_sources.yahoo',return_value=quote),\
+             patch.object(app,'request_json',side_effect=denied), patch.object(reports,'market_dividends',return_value=({self.day:2},{},{})),\
+             patch('aporte_brasil.company.multiple_history.refresh',return_value={'received':[]}):
+            result=fii.refresh(app,a)
+        self.assertCountEqual(result['received'],['quote','fii_reports'])
+        self.assertEqual(len(result['warnings']),1)
+        self.assertIn('data ex',result['warnings'][0])
+        saved=app.state()['assets'][0]['fii_research']['dividends']['data']
+        self.assertEqual(saved['items'],[confirmed])
+        self.assertEqual(saved['source_url'],'https://example.org/events')
 
     def test_announced_future_dividend_does_not_discard_confirmed_history(self):
         a=self.saved();rows=[{'symbol':'TEST11','label':'RENDIMENTO','rate':1,'paymentDate':self.day},

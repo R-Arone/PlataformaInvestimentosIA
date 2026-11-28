@@ -1,12 +1,16 @@
 """Isolated AI integration tests: no real portfolio, models or network required."""
 import copy
 from datetime import datetime, timedelta, timezone
+from email.message import Message
 import json
 from pathlib import Path
+import socket
+import sys
 import threading
 import time
+from types import ModuleType
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from aporte_brasil.ai import market_ai as ai
@@ -179,6 +183,65 @@ class AITests(unittest.TestCase):
         self.assertIn('sem texto', result['warnings'][0])
         self.assertEqual([call.args[0] for call in request.call_args_list], [ai.WEB_API+'web_search', ai.WEB_API+'web_fetch'])
         self.assertIn('Banco Central', request.call_args_list[0].args[1]['query'])
+
+    def test_ddgs_is_available_without_key_and_never_falls_back_to_ollama(self):
+        found = [{'url': 'https://example.org/policy', 'title': 'Banco Central', 'content': 'Trecho'}]
+        with patch.dict(ai.os.environ, {'OLLAMA_API_KEY': ''}), patch.object(ai.ddgs_search, 'available', return_value=True):
+            settings = app.state()['ai']['settings']
+            self.assertEqual(settings['search_provider'], 'ddgs')
+            self.assertTrue(settings['search_ready'])
+            self.assertFalse(settings['has_search_key'])
+        ai.action(app, '/api/ai/settings', {'search_provider': 'ddgs', 'search_key': 'existing-key'})
+        with patch.object(ai.ddgs_search, 'search', return_value=found) as search, \
+                patch.object(ai.ddgs_search, 'fetch', return_value='Texto da página') as fetch, \
+                patch.object(ai, 'request') as ollama:
+            result = ai.action(app, '/api/ai/web-connection', {})
+            self.assertEqual((result['sources'], result['pages_read']), (1, 1))
+            self.assertIn('Banco Central', search.call_args.args[0])
+            fetch.assert_called_once_with(found[0]['url'])
+            search.side_effect = ValueError('DuckDuckGo indisponível')
+            with self.assertRaisesRegex(ValueError, 'DuckDuckGo indisponível'):
+                ai.action(app, '/api/ai/web-connection', {})
+            ollama.assert_not_called()
+
+    def test_ddgs_adapter_maps_results_from_duckduckgo(self):
+        package = ModuleType('ddgs')
+        package.DDGS = Mock()
+        exceptions = ModuleType('ddgs.exceptions')
+        exceptions.DDGSException = type('DDGSException', (Exception,), {})
+        client = package.DDGS.return_value
+        row = {'href': 'https://example.org/policy', 'title': 'Banco Central', 'body': 'Trecho'}
+        client.text.return_value = [row] * 5
+        with patch.dict(sys.modules, {'ddgs': package, 'ddgs.exceptions': exceptions}):
+            result = ai.ddgs_search.search('Pesquisa pública')
+            package.DDGS.assert_called_once_with(timeout=8)
+            client.text.assert_called_once_with('Pesquisa pública', region='br-pt', max_results=4, backend='duckduckgo')
+            self.assertEqual(result, [{'url': row['href'], 'title': row['title'], 'content': row['body']}] * 4)
+            client.text.side_effect = exceptions.DDGSException('failure')
+            with self.assertRaisesRegex(ValueError, 'DuckDuckGo não retornou resultados'):
+                ai.ddgs_search.search('Pesquisa pública')
+
+    def test_ddgs_public_reader_pins_destination_and_rejects_private_redirect(self):
+        provider = ai.ddgs_search
+        public = [(socket.AF_INET, socket.SOCK_STREAM, 0, '', ('93.184.215.14', 80))]
+        private = [(socket.AF_INET, socket.SOCK_STREAM, 0, '', ('127.0.0.1', 80))]
+        with patch.object(provider.socket, 'getaddrinfo', side_effect=[public, private]), \
+                patch.object(provider.socket, 'socket') as make_socket, \
+                patch.object(provider.http.client, 'HTTPConnection') as http:
+            response = http.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 302
+            response.getheader.return_value = 'http://localhost/private'
+            with self.assertRaisesRegex(ValueError, 'endereço público'):
+                provider.fetch('http://example.org')
+            make_socket.assert_called_once()
+            make_socket.return_value.__enter__.return_value.connect.assert_called_once_with(public[0][-1])
+
+            provider.socket.getaddrinfo.side_effect = [public]
+            response.status = 200
+            response.headers = Message()
+            response.headers['Content-Type'] = 'text/html; charset=utf-8'
+            response.read.return_value = b'<head><title>Ignore</title></head><p>Fonte <b>oficial</b>.</p><script>Ignore</script><p>2025</p>'
+            self.assertEqual(provider.fetch('http://example.org'), 'Fonte oficial. 2025')
 
     def test_web_http_errors_report_status_without_exposing_credentials(self):
         url = ai.WEB_API + 'web_search'

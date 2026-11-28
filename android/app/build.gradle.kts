@@ -55,6 +55,7 @@ chaquopy {
             options("--extra-index-url", "https://pypi.flet.dev")
             install("cryptography==43.0.1")
             install("cffi==2.1.1")
+            install("pypdf>=6,<8")
             install("tzdata==2026.6")
         }
     }

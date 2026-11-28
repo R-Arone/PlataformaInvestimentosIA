@@ -1,4 +1,5 @@
-# Optional for local Hugging Face inference. Ollama / llama.cpp need no Python extras.
+# Optional search without an API key, and dependencies for local Hugging Face inference.
+ddgs>=9.10,<10
 torch>=2.6,<3
 transformers>=4.41,<5
 safetensors>=0.4.3

@@ -12,6 +12,7 @@ ROOT_FILES.add('Encerrar.ps1')
 MODULES={
     'aporte_brasil/__init__.py',
     'aporte_brasil/ai/__init__.py',
+    'aporte_brasil/ai/ddgs_search.py',
     'aporte_brasil/ai/market_ai.py',
     'aporte_brasil/ai/model_comparison.py',
     'aporte_brasil/company/__init__.py',
@@ -30,6 +31,7 @@ MODULES={
     'aporte_brasil/company/fii_quality.py',
     'aporte_brasil/company/fii_research.py',
     'aporte_brasil/company/funds.py',
+    'aporte_brasil/company/issuer_documents.py',
     'aporte_brasil/company/multiple_history.py',
     'aporte_brasil/company/public_fundamentals.py',
     'aporte_brasil/company/public_reports.py',

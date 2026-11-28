@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from aporte_brasil.ai import ddgs_search
 from aporte_brasil.market import market_brief
 from aporte_brasil.market import market_outlook
 from aporte_brasil.portfolio import sector_analysis
@@ -22,7 +23,8 @@ from aporte_brasil.company import company_evidence
 HF_MODEL = 'lucas-leme/FinBERT-PT-BR'
 HF_REVISION = 'c3bf75c85f9b1b0dd257d688822d64390420936c'
 DEFAULTS = {'provider': 'ollama', 'base_url': 'http://127.0.0.1:11434', 'model': '',
-            'sentiment_engine': 'huggingface'}
+            'sentiment_engine': 'huggingface', 'search_provider': ''}
+SEARCH_PROVIDERS = {'ddgs': 'DuckDuckGo (DDGS)', 'ollama': 'Ollama Web Search / Web Fetch'}
 CORE_PROFILES = ('general', 'bank', 'retail', 'construction', 'commodity', 'utility', 'food_agro', 'metals', 'fii')
 JOB = {'running': False, 'id': '', 'kind': '', 'progress': '', 'error': '', 'finished_at': None}
 LOCK = threading.RLock()
@@ -89,6 +91,8 @@ def validate_settings(app, d):
     cfg = {**config(app), **d}
     if cfg['provider'] not in ('ollama', 'llamacpp') or cfg['sentiment_engine'] not in ('huggingface', 'llm'):
         raise ValueError('Escolha um provedor e um motor de sentimento válidos.')
+    if cfg['search_provider'] not in ('', *SEARCH_PROVIDERS):
+        raise ValueError('Escolha um provedor de pesquisa válido.')
     url = app.text_value(cfg['base_url'], 200, True).rstrip('/')
     try:
         p = urllib.parse.urlsplit(url)
@@ -108,7 +112,9 @@ def validate_settings(app, d):
 
 def public_state(app, c, assets=None, fixed=None):
     cfg = {**DEFAULTS, **app.read_cache(c, 'ai_settings', {})}
-    cfg['has_search_key'] = bool(app.read_cache(c, 'ai_search_key', '') or os.environ.get('OLLAMA_API_KEY'))
+    provider, key = web_settings(app, c, cfg)
+    cfg.update(search_provider=provider, has_search_key=bool(key), search_ready=search_ready(provider, key),
+               search_label=SEARCH_PROVIDERS[provider])
     reports = app.read_cache(c, 'ai_sentiment', {})
     feeds = app.read_cache(c, 'news_reports', {})
     for profile, report in reports.items():
@@ -155,8 +161,11 @@ def selected_model(cfg, names):
 def connection(app,d):
     cfg=connection_settings(app,d);names=models(cfg)
     selected=selected_model(cfg,names)
+    with app.connect() as c:
+        provider, _ = web_settings(app, c, cfg)
     return dict(provider=cfg['provider'],models=names,selected_model=selected,model_available=selected in names,
-        search_provider='Ollama Web Search / Web Fetch',note='A análise usa o servidor local. A busca web usa a chave Ollama, configurada separadamente; listar modelos não faz uma pesquisa paga nem altera suas preferências.')
+        search_provider=SEARCH_PROVIDERS[provider],
+        note='O servidor local respondeu. A busca na internet tem um teste separado em Integrações.')
 
 
 def generate(cfg, system, data, schema):
@@ -420,12 +429,14 @@ def mechanical_scenario(inputs, assets):
     return sectors
 
 
-def search_key(app):
-    with app.connect() as c:
-        key = app.read_cache(c, 'ai_search_key', '') or os.environ.get('OLLAMA_API_KEY', '')
-    if not key:
-        raise ValueError('Para pesquisar, configure a chave Ollama de busca na internet. A inferência local funciona sem ela.')
-    return key
+def web_settings(app, c, cfg):
+    key = app.read_cache(c, 'ai_search_key', '') or os.environ.get('OLLAMA_API_KEY', '')
+    provider = cfg.get('search_provider') or ('ollama' if key else 'ddgs')
+    return provider, key
+
+
+def search_ready(provider, key):
+    return bool(key) if provider == 'ollama' else ddgs_search.available()
 
 
 def search_results(query, key):
@@ -445,7 +456,7 @@ def fetch_page(url, key):
 
 def web_connection(app, d):
     if d != {}:
-        raise ValueError('O teste de busca usa somente a chave já salva.')
+        raise ValueError('O teste usa o provedor de busca salvo em Integrações.')
     query = 'Banco Central do Brasil política monetária Selic bcb.gov.br'
     sources, warnings = research(app, query, queries=[query])
     return {'sources': len(sources), 'pages_read': sum(s['kind'] == 'page_read' for s in sources),
@@ -470,17 +481,28 @@ def integration_check(app, mode, cfg):
     progress(f'Modelo {name} respondeu e extraiu corretamente o ano e a referência da fonte de teste.')
 
 
-def research(app, question, queries=None):
+def research(app, question, queries=None, *, trace=None):
     if queries is not None and (not isinstance(queries,list) or not 1<=len(queries)<=4 or any(not isinstance(q,str) or not q.strip() or len(q)>1500 for q in queries)):raise ValueError('Consultas de pesquisa fora do limite.')
-    key = search_key(app)
+    with app.connect() as c:
+        provider, key = web_settings(app, c, app.read_cache(c, 'ai_settings', {}))
+    if trace is not None:
+        trace.update(provider=SEARCH_PROVIDERS[provider], attempted=0)
+    if provider == 'ollama' and not key:
+        raise ValueError('Cadastre a chave Ollama para esse provedor ou selecione DuckDuckGo (DDGS) em Integrações.')
     sources, errors = [], []
     # Fixed bounded queries; the LLM cannot execute arbitrary tools or choose URLs to fetch.
     for query_index,query in enumerate(queries or (question + ' economia setores ETFs bancos centrais Brasil global fontes', question + ' episódios históricos crises Brasil global estudo')):
         read_in_query=0
+        pages_in_query=0
+        if trace is not None:
+            trace['attempted'] += 1
         try:
-            results = search_results(query, key)
+            results = search_results(query, key) if provider == 'ollama' else ddgs_search.search(query)
         except ValueError as exc:
             message = f'Consulta web {query_index + 1} interrompida: {exc}'
+            if provider == 'ddgs':
+                errors.append(message)
+                continue
             if not sources:
                 raise ValueError(message) from None
             errors.append(message)
@@ -494,15 +516,20 @@ def research(app, question, queries=None):
             source = {'id': len(sources) + 1, 'title': str(item.get('title') or 'Fonte')[:300], 'url': url,
                       'content': str(item.get('content') or '')[:2500], 'kind': 'search_excerpt', 'retrieved_at': app.now()}
             should_read=len(sources)<3 if queries is None else read_in_query<(2 if query_index<6-len(queries) else 1)
+            if provider == 'ddgs' and queries is not None and not pages_in_query:
+                should_read = should_read or read_in_query == (2 if query_index<6-len(queries) else 1)
             if should_read:
                 read_in_query+=1
                 try:
-                    source['content'] = fetch_page(url, key)
+                    source['content'] = fetch_page(url, key) if provider == 'ollama' else ddgs_search.fetch(url)
                     source['kind'] = 'page_read'
+                    pages_in_query += 1
                 except ValueError as exc:
                     errors.append(f'Página sem leitura ({source["title"]}): {exc}')
             sources.append(source)
     if not sources:
+        if errors:
+            raise ValueError(errors[0])
         raise ValueError('Nenhuma fonte encontrada; a análise anterior foi preservada.')
     return sources, errors
 
