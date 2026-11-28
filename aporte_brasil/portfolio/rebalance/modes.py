@@ -10,6 +10,7 @@ MODES = ('aporte', 'realocacao', 'venda_dirigida', 'resgate')
 NO_DESTINATION = 'sem destino'
 LOW_GAIN = 'ganho insuficiente'
 PESSIMISTIC = 'cenário pessimista'
+TINY_CHUNK = 'bloco abaixo do mínimo'
 _Q6 = Decimal('0.000001')
 
 
@@ -36,12 +37,16 @@ def _positions(state, cfg: Config, recent: bool = False):
     return sorted(out, key=lambda p: (p[0].ticker, p[1], p[2] or ''))
 
 
-def _chunk(asset, route_key: str, held: Decimal, value_cents: int) -> Decimal:
-    """Quantidade para vender ~value_cents: unidades inteiras (teto, min. 1) na B3/BDR; 6 casas nas demais."""
+def _chunk(asset, route_key: str, held: Decimal, value_cents: int, rounding=ROUND_DOWN) -> Decimal:
+    """Quantidade para vender ~value_cents, limitada a `held`.
+
+    Unidades inteiras (teto, min. 1) na B3/BDR; 6 casas nas demais, com `rounding`
+    (ROUND_DOWN na troca, R21; ROUND_UP no resgate, para nunca ficar 1 centavo abaixo).
+    """
     price = portfolio.route_of(asset, route_key).price_cents
     if route_key in search._WHOLE_UNIT_ROUTES:
         return min(held, Decimal(max(1, -(-value_cents // price))))
-    return min(held, (Decimal(value_cents) / Decimal(price)).quantize(_Q6, rounding=ROUND_DOWN))
+    return min(held, (Decimal(value_cents) / Decimal(price)).quantize(_Q6, rounding=rounding))
 
 
 def pessimistic(state, cfg: Config) -> int:
@@ -69,7 +74,7 @@ def _trial(state, base: dict, guard_floor: int, position, cfg: Config):
     asset, rk, plat, held = position
     qty = _chunk(asset, rk, held, cfg.sell_chunk_cents)
     if qty <= 0:
-        return None, NO_DESTINATION
+        return None, TINY_CHUNK
     sold = portfolio.sell(state, asset.id, rk, plat, qty, cfg)
     trial, _ = search.greedy_buy(sold, cfg, exclude_issuers=frozenset({asset.issuer}))
     new_ops = trial.ops[len(state.ops):]
@@ -103,8 +108,10 @@ def _trial(state, base: dict, guard_floor: int, position, cfg: Config):
 
 
 def _swap_key(s: dict):
+    """R24: maior liquido/custo (custo 0 = infinito), depois maior liquido, depois venda isenta
+    ou com prejuizo, depois ticker e rota."""
     ratio = s['net'] / s['cost'] if s['cost'] > 0 else float('inf')
-    return (-ratio, not s['_easy'], s['sell']['ticker'], s['sell']['route'])
+    return (-ratio, -s['net'], not s['_easy'], s['sell']['ticker'], s['sell']['route'])
 
 
 def swap_search(state, cfg: Config, max_iter: int = 50):
@@ -141,14 +148,23 @@ def swap_search(state, cfg: Config, max_iter: int = 50):
 
 
 def local_swap(state, cfg: Config, max_iter: int = 50):
+    """Estado apos as trocas aceitas (ver swap_search).
+
+    Cada tentativa roda o greedy com todo o caixa do estado, nao so com o dinheiro da venda:
+    a sobra de caixa que ja existia tambem e investida dentro da troca.
+    """
     return swap_search(state, cfg, max_iter)[0]
 
 
 # ---- venda dirigida e resgate ----------------------------------------------------
 
 def _directed_sale(state, cfg: Config, asset_id: int, quantity, amount_cents: int):
-    """Vende do ativo pedido, maior posicao (em valor) primeiro. Ignora MinHolding e a margem 1,5x.
+    """Vende do ativo pedido. Ignora MinHolding e a margem 1,5x.
 
+    Por quantidade: tudo sai da MAIOR posicao (em valor), numa so rota, porque unidades de
+    rotas diferentes (ex.: acao direta x BDR) nao se somam; acima dela -> ValueError. Fracao
+    em rota de unidades inteiras (B3/BDR) -> ValueError. Por valor (amount_cents, bruto):
+    comeca pela maior posicao e segue nas demais, pois valores se somam.
     E ordem do usuario: nao ha verificacao de regras sobre a venda; a recompra (em run) e o
     greedy, passo a passo, com o comportamento normal das regras.
     """
@@ -157,55 +173,67 @@ def _directed_sale(state, cfg: Config, asset_id: int, quantity, amount_cents: in
                   key=lambda x: (-x[0], x[1], x[2] or ''))
     if not held:
         raise ValueError(f'Ativo sem posição na carteira: {asset.ticker}.')
-    total_qty = sum(state.holdings[(asset_id, rk, plat)][0] for _v, rk, plat in held)
     if quantity is not None:
+        _v, rk, plat = held[0]
+        have = state.holdings[(asset_id, rk, plat)][0]
         if quantity <= 0:
             raise ValueError('Quantidade deve ser maior que zero.')
-        if quantity > total_qty:
-            raise ValueError(f'Venda acima da posição de {asset.ticker}.')
-    elif amount_cents > sum(v for v, *_x in held):
+        if rk in search._WHOLE_UNIT_ROUTES and quantity != quantity.to_integral_value():
+            raise ValueError(f'{asset.ticker} na rota {rk} só aceita unidades inteiras.')
+        if quantity > have:
+            raise ValueError(f'Venda acima da maior posição de {asset.ticker} ({have} na rota {rk}).')
+        return _sell_tagged(state, asset_id, rk, plat, quantity, cfg)
+    if amount_cents > sum(v for v, *_x in held):
         raise ValueError(f'Venda acima da posição de {asset.ticker}.')
-    left_qty, left_value = quantity, amount_cents
+    left = amount_cents
     for _v, rk, plat in held:
-        if (left_qty is not None and left_qty <= 0) or (left_qty is None and left_value <= 0):
+        if left <= 0:
             break
         have = state.holdings[(asset_id, rk, plat)][0]
-        if left_qty is not None:
-            qty = min(have, left_qty)
-        else:
-            price = portfolio.route_of(asset, rk).price_cents
-            exact = Decimal(left_value) / Decimal(price)
-            whole = rk in search._WHOLE_UNIT_ROUTES
-            qty = min(have, exact.to_integral_value(ROUND_UP) if whole else exact.quantize(_Q6, ROUND_UP))
-        if qty <= 0:
-            continue
-        state = portfolio.sell(state, asset_id, rk, plat, qty, cfg)
-        op = state.ops[-1]
-        state = replace(state, ops=state.ops[:-1] + (replace(op, reason={**op.reason, 'kind': 'venda_dirigida'}),))
-        if left_qty is not None:
-            left_qty -= qty
-        else:
-            left_value -= op.gross_cents
+        qty = _chunk(asset, rk, have, left, ROUND_UP)
+        state = _sell_tagged(state, asset_id, rk, plat, qty, cfg)
+        left -= state.ops[-1].gross_cents
     return state
 
 
+def _sell_tagged(state, asset_id, rk, plat, qty, cfg):
+    state = portfolio.sell(state, asset_id, rk, plat, qty, cfg)
+    op = state.ops[-1]
+    return replace(state, ops=state.ops[:-1] + (replace(op, reason={**op.reason, 'kind': 'venda_dirigida'}),))
+
+
+def _value(positions) -> int:
+    """Valor bruto, em centavos, das posicoes (ativo, rota, plataforma, quantidade)."""
+    return sum(round(q * portfolio.route_of(a, rk).price_cents) for a, rk, _plat, q in positions)
+
+
 def _withdraw(state, cfg: Config, amount_cents: int):
-    """Vende blocos com a menor perda de score por real liquido levantado ate o caixa cobrir o resgate."""
-    if amount_cents > portfolio.total(state) - state.cash_cents:
-        raise ValueError('Resgate maior que a carteira.')
+    """Vende blocos com a menor perda de score por real liquido levantado ate o caixa cobrir o resgate.
+
+    Bloco = min(sell_chunk, falta) com ROUND_UP nas rotas fracionadas (limitado a posicao).
+    Posicoes com cotacao ausente/velha ficam fora (e fora da conferencia inicial). Compras com
+    menos de min_hold_months so entram quando as antigas nao cobrem o que falta (com aviso).
+    """
+    quoted = _positions(state, cfg, recent=True)
+    if amount_cents > _value(quoted):
+        stale = sorted({a.ticker for a, *_x in portfolio.iter_values(state)} - {p[0].ticker for p in quoted})
+        extra = f' (cotação ausente ou com mais de 7 dias: {", ".join(stale)})' if stale else ''
+        raise ValueError(f'Resgate maior que a carteira{extra}.')
     warnings = []
     target = state.cash_cents + amount_cents
     while state.cash_cents < target:
         need = target - state.cash_cents
-        positions = _positions(state, cfg) or _positions(state, cfg, recent=True)
+        positions = _positions(state, cfg)
+        if _value(positions) < need:
+            positions = _positions(state, cfg, recent=True)
         if not positions:
             raise ValueError('Resgate maior que a carteira.')
         base = objective.score(state, cfg)['total']
         best = None
         for asset, rk, plat, held in positions:
-            qty = _chunk(asset, rk, held, min(cfg.sell_chunk_cents, need))
+            qty = _chunk(asset, rk, held, min(cfg.sell_chunk_cents, need), ROUND_UP)
             if qty <= 0:
-                qty = held
+                continue
             after = portfolio.sell(state, asset.id, rk, plat, qty, cfg)
             raised = after.cash_cents - state.cash_cents
             if raised <= 0:

@@ -2,7 +2,7 @@ import unittest
 from datetime import date
 from decimal import Decimal
 
-from aporte_brasil.portfolio.rebalance import config, objective, portfolio, rules, search
+from aporte_brasil.portfolio.rebalance import config, modes, objective, portfolio, rules, search
 from aporte_brasil.portfolio.rebalance.model import Position
 from tests import rebalance_fixtures as fx
 
@@ -64,6 +64,11 @@ class LocalSwapTests(unittest.TestCase):
         self.assertEqual(r['rejected_swaps'][0]['reason'], 'sem destino')
         self.assertEqual({x['reason'] for x in r['rejected_swaps']}, {'sem destino'})
 
+    def test_tiny_chunk_reason(self):
+        r = search.run(snap({'TESOURO-SELIC', 'CDB01'}), config.load(overrides={'sell_chunk_cents': 0}),
+                       'realocacao')
+        self.assertEqual([x['reason'] for x in r['rejected_swaps']], ['bloco abaixo do mínimo'])
+
     def test_recent_purchase_not_sold(self):
         cfg = config.load(overrides={'horizon_years': 10})
         r = search.run(overvalued(bought=date(2026, 8, 1)), cfg, 'realocacao')
@@ -82,20 +87,50 @@ class LocalSwapTests(unittest.TestCase):
         self.assertIn('cenário pessimista', {x['reason'] for x in guarded['rejected_swaps']})
 
     def test_prefers_exempt_sale(self):
-        # T0023 (acao, venda isenta) e ETFBR11 (ETF, sempre tributado) equivalentes: mesmo preco, ganho e retorno.
-        pos = (Position('b3', None, Decimal(50), 1000, OLD),)
-        same = dict(routes=(fx.Route('b3', None, 2000, False, 0),), positions=pos, quality=None,
-                    discount=None, scenario_pp={'base': 5.0, 'pessimistic': -4.0}, volatility=20.0)
-        s = snap({'T0013', 'T0023', 'ETFBR11'},
-                 changes={'T0023': same, 'ETFBR11': same,
-                          'T0013': dict(positions=(Position('b3', None, Decimal(10), 2000, OLD),))},
+        # Empate exato (mesmo custo, liquido e razao): T0023 (acao, venda isenta, paga R$ 0,30 de
+        # tarifa B3) x ETFBR11 (ETF numa rota sem tarifa, paga R$ 0,30 de IR sobre R$ 2 de ganho).
+        common = dict(positions=None, quality=None, discount=None, bayes_pp=None, volatility=None,
+                      scenario_pp={'base': 5.0, 'pessimistic': -4.0})
+        t23 = dict(common, routes=(fx.Route('b3', None, 2000, False, 0),),
+                   positions=(Position('b3', None, Decimal(100), 1996, OLD),))
+        etf = dict(common, routes=(fx.Route('offer', None, 2000, True, 0),),
+                   positions=(Position('offer', None, Decimal(100), 1996, OLD),))
+        s = snap({'T0013', 'T0023', 'ETFBR11'}, changes={'T0023': t23, 'ETFBR11': etf},
                  class_targets={'national': 100.0}, asset_limit_pct=100.0, sector_limit_pct=100.0)
-        cfg = config.load(overrides={'rule_modes': {'RiskBands': 'soft', 'ClassBand': 'soft'}})
-        st = search.local_swap(portfolio.initial(s, 0), cfg, max_iter=1)
-        first = [o for o in st.ops if o.side == 'sell']
-        self.assertEqual(len(first), 1)
-        self.assertEqual(first[0].asset_id, fx.T0023)
-        self.assertEqual(first[0].tax_cents, 0)
+        cfg = config.load(overrides={'risk_low_min': 0, 'risk_high_min': 0, 'risk_high_max': 100,
+                                     'risk_very_high_max': 100})
+        _st, swaps, _rej = modes.swap_search(portfolio.initial(s, 0), cfg, max_iter=1)
+        self.assertEqual(len(swaps), 1)
+        self.assertEqual(swaps[0]['sell']['asset_id'], fx.T0023)
+        self.assertEqual(swaps[0]['sell']['tax'], 0)
+        trials = {x['ticker']: x for x in self.trials(s, cfg)}
+        self.assertEqual((trials['T0023']['net'], trials['T0023']['cost']),
+                         (trials['ETFBR11']['net'], trials['ETFBR11']['cost']))  # empate de fato
+
+    def trials(self, s, cfg):
+        st = portfolio.initial(s, 0)
+        base = objective.score(st, cfg)
+        out = []
+        for pos in modes._positions(st, cfg):
+            swap, reason = modes._trial(st, base, -10**12, pos, cfg)
+            if reason is None:
+                out.append({'ticker': pos[0].ticker, 'net': swap['net'], 'cost': swap['cost']})
+        return out
+
+    def test_zero_cost_swaps_ordered_by_net(self):   # R24
+        rf = dict(scenario_pp={}, positions=(Position('offer', None, Decimal(450000), 1, OLD),))
+        cdb02 = fx.replace(next(a for a in fx.snapshot().assets if a.ticker == 'CDB01'),
+                           id=10, ticker='CDB02', issuer='Banco Y', fixed_rate_real=12.0, scenario_pp={})
+        s = snap({'TESOURO-SELIC', 'CDB01'}, class_targets={'rf': 100.0},
+                 changes={'TESOURO-SELIC': dict(fixed_rate_real=2.0, scenario_pp={}),
+                          'CDB01': dict(rf, fixed_rate_real=5.0)})
+        s = fx.replace(s, assets=s.assets + (cdb02,))
+        cfg = config.load(overrides={'risk_high_min': 0})
+        _st, swaps, _rej = modes.swap_search(portfolio.initial(s, 0), cfg, max_iter=1)
+        self.assertEqual(len(swaps), 1)
+        self.assertEqual((swaps[0]['cost'], swaps[0]['sell']['ticker']), (0, 'TESOURO-SELIC'))
+        nets = {x['ticker']: x['net'] for x in self.trials(s, cfg)}
+        self.assertGreater(nets['TESOURO-SELIC'], nets['CDB01'])  # CDB01 vem antes no ticker
 
     def test_breakeven_horizon_reported(self):
         cfg = config.load(overrides={'horizon_years': 10})
@@ -157,6 +192,39 @@ class ModeTests(unittest.TestCase):
         self.assertTrue(any('T0023' in w for w in r['warnings']))
         with self.assertRaisesRegex(ValueError, 'Resgate maior que a carteira'):
             search.run(s, CFG, 'resgate', amount_cents=10_000_000)
+
+    def test_withdraw_fractional_sells_only_requested(self):
+        s = snap({'TESOURO-SELIC'})  # 0,3 a R$ 15.000 = R$ 4.500
+        for amount in (100, 123_457, 250_000):
+            with self.subTest(amount=amount):
+                r = search.run(s, CFG, 'resgate', amount_cents=amount)
+                gross = sum(o.gross_cents for o in sells(r))
+                self.assertGreaterEqual(r['state'].cash_cents, amount)
+                self.assertLessEqual(gross - amount, 2)  # 1 quantum (0,000001 x R$ 15.000 = 1,5 centavo)
+                self.assertGreater(r['state'].holdings[(fx.SELIC, 'treasury', None)][0], 0)
+
+    def test_withdraw_stale_quote_and_recent_fallback(self):
+        s = snap({'T0013', 'T0023'}, stale=['T0013'])
+        with self.assertRaisesRegex(ValueError, 'Resgate maior que a carteira .*cotação.*T0013'):
+            search.run(s, CFG, 'resgate', amount_cents=200_000)
+        # antigas (T0013, R$ 3.000) nao cobrem R$ 3.500: usa a recente T0023 (R$ 1.000) com aviso
+        r = search.run(snap({'T0013', 'T0023'}), CFG, 'resgate', amount_cents=350_000)
+        self.assertGreaterEqual(r['state'].cash_cents, 350_000)
+        self.assertTrue(any('T0023' in w for w in r['warnings']))
+        self.assertEqual(sells(r)[0].asset_id, fx.T0023)  # entra ja de inicio, pelo merito (menor retorno)
+        r = search.run(snap({'T0013', 'T0023'}), CFG, 'resgate', amount_cents=100_000)
+        self.assertEqual({o.asset_id for o in sells(r)}, {fx.T0013})
+        self.assertEqual(r['warnings'], [])
+
+    def test_directed_sale_quantity_single_route_and_whole_units(self):
+        pos = (Position('direct', 'inter', Decimal(3), 40000, OLD), Position('bdr', None, Decimal(10), 4000, OLD))
+        s = fx.snapshot(changes={'EXT01': dict(positions=pos)})  # direta R$ 1.500 > BDR R$ 500
+        r = search.run(s, CFG, 'venda_dirigida', asset_id=fx.EXT01, quantity=Decimal('2.5'), keep_cash=True)
+        self.assertEqual([(o.route_key, o.quantity) for o in sells(r)], [('direct', Decimal('2.5'))])
+        with self.assertRaisesRegex(ValueError, 'maior posição'):
+            search.run(s, CFG, 'venda_dirigida', asset_id=fx.EXT01, quantity=Decimal(5))
+        with self.assertRaisesRegex(ValueError, 'unidades inteiras'):
+            search.run(fx.snapshot(), CFG, 'venda_dirigida', asset_id=fx.T0013, quantity=Decimal('1.5'))
 
     def test_aporte_with_and_without_reallocation(self):
         s = overvalued()
