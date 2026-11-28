@@ -18,7 +18,10 @@ KEYS = {'mode', 'amount', 'asset_id', 'quantity', 'keep_cash', 'allow_reallocati
         'carry_losses', 'foreign_year_net'}
 PLATFORMS = ('inter', 'xp')
 CARRY_KEYS = ('br_common', 'fii', 'foreign')
+# R30: toda taxa de RF do snapshot e real liquida de IR (Fisher). O padrao de 6,0% (o mesmo das
+# fixtures) e uma override do pedido sao lidos nessa mesma base.
 DEFAULT_RF_REAL = 6.0
+RF_IR_PCT = 15.0  # IR de longo prazo usado na RF de referencia (Tesouro Selic sem spread)
 CASH_TICKER = 'TESOURO-SELIC'
 STALE_DAYS = 9999  # sem cotação: bloqueia a compra, mantém o valor pelo custo
 _PRODUCTS = {'stock': 'Ação B3', 'fii': 'FII', 'etf': 'ETF · renda variável', 'bdr': 'BDR',
@@ -140,19 +143,32 @@ def _rf_reference(inp, macros, warnings) -> float:
     if inp['rf_reference_real'] is not None:
         return inp['rf_reference_real']
     selic, ipca = _macro(macros, 'selic'), _macro(macros, 'ipca')
-    if selic is not None and ipca is not None:
-        return round(selic - ipca, 4)
-    warnings.append(f'Selic ou IPCA ausente: RF de referência de {DEFAULT_RF_REAL:.1f}% real ao ano.')
+    if selic is not None and ipca is not None:  # R30: Selic liquida de 15% de IR, deflacionada pelo IPCA
+        return round(((1 + selic / 100 * (1 - RF_IR_PCT / 100)) / (1 + ipca / 100) - 1) * 100, 4)
+    warnings.append(f'Selic ou IPCA ausente: RF de referência de {DEFAULT_RF_REAL:.1f}% real líquida ao ano.')
     return DEFAULT_RF_REAL
+
+
+def _day(value):
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
 
 
 def _usd(app, macros, warnings):
     row = macros.get('usd') or {}
     v = row.get('value')
+    blocked = 'compras diretas no exterior ficam bloqueadas.'
     if not _numeric(v) or v <= 0:
+        warnings.append('Câmbio ausente ou inválido: ' + blocked)
         return None
-    if not 0 <= app.age(row.get('asof')) <= 7:
-        warnings.append('Câmbio com mais de 7 dias: compras diretas no exterior ficam bloqueadas.')
+    day = _day(row.get('asof'))
+    if day is None or day > app.today():
+        warnings.append('Data do câmbio ausente, inválida ou futura: ' + blocked)
+        return None
+    if (app.today() - day).days > 7:
+        warnings.append('Câmbio com mais de 7 dias: ' + blocked)
         return None
     return Decimal(str(v))
 
@@ -189,27 +205,34 @@ def _positions(a, route_key, default_platform, warnings):
     return out
 
 
-def _quote(app, a, positions, warnings):
+def _quote(app, a):
+    """(preço em centavos, idade em dias) da cotação em reais, ou (None, STALE_DAYS) sem cotação."""
     quote = a.get('snapshots', {}).get('quote', {})
     price = quote.get('data', {}).get('price')
     if _numeric(price) and price > 0:
-        days = app.age(quote.get('asof'))
+        day = _day(quote.get('asof'))
+        days = (app.today() - day).days if day else STALE_DAYS
         return max(1, _cents(price)), days if days >= 0 else STALE_DAYS
-    if positions:
+    return None, STALE_DAYS
+
+
+def _routes(a, route_key, positions, plats, app, warnings):
+    """Rotas com o preço em reais. Sem cotação, cada rota vale pelo custo médio da sua posição."""
+    price, days = _quote(app, a)
+    if price is None and positions:
         warnings.append(f"{a['ticker']}: cotação ausente; valor pelo custo e compra bloqueada.")
-        return positions[0].avg_cost_cents, STALE_DAYS
-    return 0, STALE_DAYS
+    def priced(plat):
+        if price is not None:
+            return price
+        own = next((p for p in positions if p.platform == plat), positions[0] if positions else None)
+        return own.avg_cost_cents if own else 0
+    return tuple(Route(route_key, p, priced(p), route_key in ('direct', 'offer'), days) for p in plats)
 
 
 def _volatility(app, a):
     """Desvio-padrão anualizado (raiz de 252) dos log-retornos, em %, só com o histórico já salvo."""
-    points = investment_risk.history(app, a)
-    closes = [points[k] for k in sorted(points)]
-    if not closes:
-        raw = a.get('snapshots', {}).get('history', {}).get('data', {}).get('prices', [])
-        closes = [p['close'] for p in sorted(raw, key=lambda p: str(p.get('date')))
-                  if _numeric(p.get('close')) and p['close'] > 0]
-    closes = closes[-253:]
+    points = investment_risk.history(app, a)  # vazio sem cotação recente ou fora do BRL
+    closes = [points[k] for k in sorted(points)][-253:]
     rets = [math.log(y / x) for x, y in zip(closes, closes[1:])]
     if len(rets) < 30:
         return None
@@ -241,18 +264,18 @@ def _market_asset(app, a, state, opts, classes, inp, warnings) -> Asset:
     route_key = _ROUTES.get(typ, 'b3')
     row = long_term.candidate(app, a, state, opts, {}, None)
     positions = _positions(a, route_key, inp['default_platform'], warnings)
-    price, days = _quote(app, a, positions, warnings)
-    if route_key == 'direct':
-        plats = list(dict.fromkeys([inp['default_platform'], *(p.platform for p in positions)]))
-        routes = tuple(Route('direct', p, price, True, days) for p in plats)
-    else:
-        routes = (Route(route_key, None, price, route_key == 'offer', days),)
+    plats = (list(dict.fromkeys([*(p.platform for p in positions), inp['default_platform']]))
+             if route_key == 'direct' else [None])
+    routes = _routes(a, route_key, positions, plats, app, warnings)
     cls = classes.get('asset:' + str(a['id']), 'other')
     meta = a.get('exposure') or investment_exposure.metadata(a, {})
     region = 'BR'
     if cls == 'international':
         region = meta.get('scope') or 'UNKNOWN'
-        if region not in portfolio.REGIONS and region != 'UNKNOWN':
+        if region == 'EU':  # R31: Europa conta como Global nas metas regionais
+            warnings.append(f"{a['ticker']}: exposição à Europa contada como GLOBAL nas metas regionais.")
+            region = 'GLOBAL'
+        elif region not in portfolio.REGIONS and region != 'UNKNOWN':
             warnings.append(f"{a['ticker']}: região {region} fora das metas regionais (US, GLOBAL, EM).")
     price_row, ai = row['price'], row['ai']
     discount = price_row.get('discount') if price_row['reading'].get('score') is not None else None
@@ -289,7 +312,7 @@ def _fixed_rate(f, macros):
     return round(((1 + net) / (1 + ipca / 100) - 1) * 100, 4)
 
 
-def _fixed_asset(f, classes, macros, rf_ref, used, warnings) -> Asset:
+def _fixed_asset(app, f, classes, macros, rf_ref, used, warnings) -> Asset:
     name = f.get('name') or f"Renda fixa {f['id']}"
     ticker = name if name not in used else f"{name} #{f['id']}"
     used.add(ticker)
@@ -306,8 +329,15 @@ def _fixed_asset(f, classes, macros, rf_ref, used, warnings) -> Asset:
     return Asset(
         id=-f['id'], ticker=ticker, issuer=f.get('issuer') or f.get('institution') or name,
         asset_class=classes.get('fixed:' + str(f['id']), 'rf'), region='BR', sector=typ, product=typ,
-        routes=(Route(route_key, None, 100, True, 0),), positions=positions, quality=None, discount=None,
+        routes=(Route(route_key, None, 100, True, _balance_age(app, f)),), positions=positions,
+        quality=None, discount=None,
         critical_fail=False, bayes_pp=None, scenario_pp={}, volatility=None, fixed_rate_real=rate, is_cash=selic)
+
+
+def _balance_age(app, f) -> int:
+    day = _day(f.get('balance_date'))
+    days = (app.today() - day).days if day else STALE_DAYS
+    return days if days >= 0 else STALE_DAYS
 
 
 def _cash_asset(rf_ref) -> Asset:
@@ -363,7 +393,7 @@ def _snapshot(app, inp) -> tuple[Snapshot, list]:
                                    'min_coverage': 50})
     assets = [_market_asset(app, a, state, opts, classes, inp, warnings) for a in state['assets']]
     used = {a.ticker for a in assets}
-    assets += [_fixed_asset(f, classes, macros, rf_ref, used, warnings) for f in state.get('fixed', [])]
+    assets += [_fixed_asset(app, f, classes, macros, rf_ref, used, warnings) for f in state.get('fixed', [])]
     if not any(a.is_cash for a in assets):
         assets.append(_cash_asset(rf_ref))
     sales, gains = _month_br(app, state, today, inp, warnings)

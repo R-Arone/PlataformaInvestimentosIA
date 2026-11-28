@@ -14,7 +14,7 @@ import test_app as baseline
 from test_long_term import LocalApp, asset
 from aporte_brasil.market import recommendation_signals
 from aporte_brasil.portfolio import portfolio_strategy
-from aporte_brasil.portfolio.rebalance import adapter, config
+from aporte_brasil.portfolio.rebalance import adapter, config, portfolio
 
 app = baseline.app
 DAY = LocalApp.today()
@@ -82,8 +82,8 @@ class SnapshotTests(unittest.TestCase):
         self.assertAlmostEqual(t.discount, 50.0)  # preço 10 contra referência 20: positivo = abaixo
         self.assertFalse(t.critical_fail)
         self.assertIsNone(t.bayes_pp)
-        self.assertIsNotNone(t.volatility)
-        self.assertGreater(t.volatility, 0)
+        # ±ln(1,01/0,99) por dia, 119 retornos: desvio amostral × √252 × 100 = 31,88
+        self.assertAlmostEqual(t.volatility, 31.88, places=1)
         self.assertEqual(t.routes[0].key, 'b3')
         self.assertEqual(t.routes[0].price_cents, 1000)
         self.assertEqual(t.positions[0].quantity, Decimal(100))
@@ -95,6 +95,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(e.positions[0].platform, 'inter')
         self.assertEqual(a['ETFXX11'].region, 'UNKNOWN')
         self.assertIsNone(a['ETFXX11'].volatility)  # sem histórico local
+        self.assertEqual(a['CDB01'].routes[0].quote_age_days, 0)
         cdb = a['CDB01']
         self.assertEqual((cdb.asset_class, cdb.product, cdb.routes[0].key, cdb.routes[0].price_cents),
                          ('rf', 'CDB', 'offer', 100))
@@ -105,7 +106,8 @@ class SnapshotTests(unittest.TestCase):
         self.assertTrue(selic.is_cash)
         self.assertEqual(selic.positions, ())
         self.assertEqual(selic.routes[0].key, 'treasury')
-        self.assertEqual(s.rf_reference_real, 10.0)  # Selic − IPCA
+        self.assertAlmostEqual(s.rf_reference_real, 7.381, places=3)  # R30: (1 + 15% × 0,85) / 1,05 − 1
+        self.assertEqual(selic.fixed_rate_real, s.rf_reference_real)
         self.assertEqual(s.usd_brl, Decimal('5.0'))
         self.assertEqual(s.class_targets['national'], 40)
         self.assertEqual((s.asset_limit_pct, s.sector_limit_pct), (20, 40))
@@ -126,6 +128,76 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual([a.ticker for a in cash], ['Tesouro Selic 2031'])
         self.assertEqual(cash[0].routes[0].key, 'treasury')
         self.assertNotIn('TESOURO-SELIC', by_ticker(s))
+
+    def test_same_tesouro_selic_rate_held_or_synthesized(self):
+        synthetic = by_ticker(adapter.snapshot_from_app(local_app(), {'amount': 1000}))['TESOURO-SELIC']
+        fixed = [dict(id=7, name='Tesouro Selic 2031', type='Tesouro', balance=5000.0, balance_date=DAY.isoformat(),
+                      indexer='Selic', rate=0, tax=15, fee=0, conditions_known=True, institution='Inter', metadata={})]
+        held = by_ticker(adapter.snapshot_from_app(local_app(fixed=fixed), {'amount': 1000}))['Tesouro Selic 2031']
+        self.assertAlmostEqual(held.fixed_rate_real, synthetic.fixed_rate_real, delta=.05)
+
+    def test_short_history_has_no_volatility(self):
+        local = local_app()
+        history(local.data['assets'][0], n=20)
+        self.assertIsNone(by_ticker(adapter.snapshot_from_app(local, {'amount': 1000}))['T0013'].volatility)
+
+    def test_fixed_income_quote_age_is_balance_age(self):
+        local = local_app()
+        local.data['fixed'][0]['balance_date'] = (DAY - timedelta(days=10)).isoformat()
+        self.assertEqual(by_ticker(adapter.snapshot_from_app(local, {'amount': 1000}))['CDB01'].routes[0].quote_age_days, 10)
+
+    def test_europe_scope_counts_as_global(self):
+        local = local_app()
+        local.data['assets'][2]['exposure']['scope'] = 'EU'
+        s, warnings = adapter._snapshot(local, adapter._inputs(local, {'amount': 1000}))
+        self.assertEqual(by_ticker(s)['EXT01'].region, 'GLOBAL')
+        self.assertTrue(any('EXT01' in w and 'GLOBAL' in w for w in warnings))
+
+    def test_usd_warnings_by_cause(self):
+        for asof, word in ((None, 'ausente'), ('não é data', 'inválida'), ((DAY + timedelta(days=2)).isoformat(), 'futura'),
+                           ((DAY - timedelta(days=9)).isoformat(), 'mais de 7 dias')):
+            with self.subTest(asof=asof):
+                local = local_app()
+                local.data['macro']['usd']['asof'] = asof
+                s, warnings = adapter._snapshot(local, adapter._inputs(local, {'amount': 1000}))
+                self.assertIsNone(s.usd_brl)
+                self.assertTrue(any('âmbio' in w and word in w for w in warnings), warnings)
+        local = local_app()
+        del local.data['macro']['usd']
+        s, warnings = adapter._snapshot(local, adapter._inputs(local, {'amount': 1000}))
+        self.assertTrue(any(w.startswith('Câmbio ausente') for w in warnings))
+
+    def test_direct_without_quote_prices_each_platform_by_own_cost(self):
+        local = local_app()
+        ext = local.data['assets'][2]
+        ext['snapshots'].pop('quote')
+        ext['position']['institutions'] = [
+            dict(institution='Inter', quantity=1, cost=400, realized=0, average=400),
+            dict(institution='XP Investimentos', quantity=2, cost=600, realized=0, average=300)]
+        e = by_ticker(adapter.snapshot_from_app(local, {'amount': 1000}))['EXT01']
+        self.assertEqual({(r.platform, r.price_cents, r.quote_age_days) for r in e.routes},
+                         {('inter', 40000, adapter.STALE_DAYS), ('xp', 30000, adapter.STALE_DAYS)})
+        values = {plat: v for a, _rk, plat, v in portfolio.iter_values(portfolio.initial(
+            adapter.snapshot_from_app(local, {'amount': 1000}), 0)) if a.ticker == 'EXT01'}
+        self.assertEqual(values, {'inter': 40000, 'xp': 60000})
+
+    def test_bdr_route_product_and_sale_tax(self):
+        local = local_app()
+        bdr = held(asset(5, typ='bdr', ticker='EXT02', sector='Tecnologia'), 10, 50)
+        bdr['exposure'] = {'scope': 'US', 'asset_class': 'equity', 'focus': 'sector', 'profiles': []}
+        bdr.pop('company_research')
+        local.data['assets'].append(bdr)
+        local.data['allocation'] = portfolio_strategy.allocation(local.data['assets'], local.data['fixed'],
+                                                                 local.data['settings'], local.age)
+        b = by_ticker(adapter.snapshot_from_app(local, {'amount': 1000}))['EXT02']
+        self.assertEqual((b.product, b.asset_class, [r.key for r in b.routes]), ('BDR', 'international', ['bdr']))
+        self.assertFalse(b.routes[0].fractional)
+        rep = adapter.run(local, {'mode': 'venda_dirigida', 'asset_id': 5, 'quantity': 10, 'keep_cash': True})
+        sell = next(o for o in rep['operations'] if o['side'] == 'sell')
+        self.assertEqual(sell['route'], 'bdr')
+        # BDR: 15% sem a isenção de R$ 20 mil das ações (Ação B3 aqui pagaria 0)
+        self.assertEqual(sell['tax'], 1500)
+        self.assertEqual((sell['reason']['imposto']['category'], sell['reason']['imposto']['rate_pct']), ('br_common', 15))
 
     def test_ai_score_maps_to_bayes(self):
         signal = dict(available=True, score=80, models=[], reason='', horizon=20)

@@ -34,10 +34,14 @@ def asset_of(state: SimState, asset_id: int) -> Asset:
     raise ValueError(f'Ativo desconhecido: {asset_id}.')
 
 
-def route_of(asset: Asset, route_key: str):
-    for r in asset.routes:
-        if r.key == route_key:
+def route_of(asset: Asset, route_key: str, platform=None):
+    """Rota pela chave; com `platform`, prefere a rota dessa plataforma (preço por plataforma)."""
+    matches = [r for r in asset.routes if r.key == route_key]
+    for r in matches:
+        if r.platform == platform:
             return r
+    if matches:
+        return matches[0]
     raise ValueError(f'Rota {route_key} inexistente para {asset.ticker}.')
 
 
@@ -49,7 +53,7 @@ def iter_values(state: SimState):
     """(ativo, rota, plataforma, valor em centavos) de cada posicao, sem o caixa."""
     for (aid, rk, plat), (qty, _avg, _at) in state.holdings.items():
         asset = asset_of(state, aid)
-        yield asset, rk, plat, _cents(qty * route_of(asset, rk).price_cents)
+        yield asset, rk, plat, _cents(qty * route_of(asset, rk, plat).price_cents)
 
 
 def value_by(state: SimState, key: str) -> dict:
@@ -99,7 +103,7 @@ def buy(state: SimState, asset_id: int, route_key: str, platform, quantity: Deci
     if quantity <= 0:
         raise ValueError('Quantidade deve ser maior que zero.')
     asset = asset_of(state, asset_id)
-    route = route_of(asset, route_key)
+    route = route_of(asset, route_key, platform)
     key = (asset_id, route_key, platform)
     old_qty, old_avg, _ = state.holdings.get(key, (Decimal(0), 0, None))
     price = route.price_cents
@@ -122,7 +126,7 @@ def sell(state: SimState, asset_id: int, route_key: str, platform, quantity: Dec
     if quantity <= 0:
         raise ValueError('Quantidade deve ser maior que zero.')
     asset = asset_of(state, asset_id)
-    route = route_of(asset, route_key)
+    route = route_of(asset, route_key, platform)
     key = (asset_id, route_key, platform)
     held, avg, bought_at = state.holdings.get(key, (Decimal(0), 0, None))
     if quantity > held:

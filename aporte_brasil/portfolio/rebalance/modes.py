@@ -16,8 +16,8 @@ _Q6 = Decimal('0.000001')
 
 # ---- apoio -----------------------------------------------------------------
 
-def _quote_ok(state, asset, route_key: str, cfg: Config) -> bool:
-    route = portfolio.route_of(asset, route_key)
+def _quote_ok(state, asset, route_key: str, cfg: Config, platform=None) -> bool:
+    route = portfolio.route_of(asset, route_key, platform)
     if route.price_cents <= 0 or route.quote_age_days > cfg.max_quote_age_days:
         return False
     return route_key != 'direct' or state.snapshot.usd_brl is not None
@@ -32,7 +32,7 @@ def _positions(state, cfg: Config, recent: bool = False):
     out = []
     for (aid, rk, plat), (qty, _avg, at) in state.holdings.items():
         asset = portfolio.asset_of(state, aid)
-        if qty > 0 and (recent or _old_enough(at, state, cfg)) and _quote_ok(state, asset, rk, cfg):
+        if qty > 0 and (recent or _old_enough(at, state, cfg)) and _quote_ok(state, asset, rk, cfg, plat):
             out.append((asset, rk, plat, qty))
     return sorted(out, key=lambda p: (p[0].ticker, p[1], p[2] or ''))
 
@@ -204,7 +204,7 @@ def _sell_tagged(state, asset_id, rk, plat, qty, cfg):
 
 def _value(positions) -> int:
     """Valor bruto, em centavos, das posicoes (ativo, rota, plataforma, quantidade)."""
-    return sum(round(q * portfolio.route_of(a, rk).price_cents) for a, rk, _plat, q in positions)
+    return sum(round(q * portfolio.route_of(a, rk, plat).price_cents) for a, rk, plat, q in positions)
 
 
 def _withdraw(state, cfg: Config, amount_cents: int):
