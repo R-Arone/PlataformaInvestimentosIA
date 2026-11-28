@@ -24,9 +24,9 @@ def issuer_weights(state) -> dict:
 
 
 def warnings(state) -> list:
-    return [f'{a.ticker}: exposição a conferir, fora da meta regional'
-            for a, *_x in portfolio.iter_values(state)
-            if a.asset_class == 'international' and a.region not in portfolio.REGIONS]
+    tickers = dict.fromkeys(a.ticker for a, *_x in portfolio.iter_values(state)
+                            if a.asset_class == 'international' and a.region not in portfolio.REGIONS)
+    return [f'{t}: exposição a conferir, fora da meta regional' for t in tickers]
 
 
 def _deviation(weights: dict, targets: dict, base: int, lam: float) -> int:
@@ -55,6 +55,7 @@ class ClassDeviation:
 
 
 class RegionDeviation:
+    """Base = valor dos ativos internacionais com regiao conhecida (R18), nao o total investido."""
     name = 'RegionDeviation'
 
     def value(self, state, cfg):

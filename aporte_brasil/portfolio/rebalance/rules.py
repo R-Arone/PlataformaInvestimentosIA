@@ -16,30 +16,38 @@ class Rule(Protocol):
     def violation(self, state, cfg: Config) -> float: ...
 
 
-def _excess(state, key_fn, limit) -> float:
-    """Soma de max(0, peso - limite) em p.p.; renda fixa (R14) fica isenta."""
+def _excess_by(state, key_fn, limit, skip=lambda a: False) -> dict:
+    """max(0, peso - limite) em p.p. por chave; renda fixa (R14) e `skip` ficam isentos."""
     invested = sum(v for *_x, v in portfolio.iter_values(state))
     if not invested:
-        return 0.0
+        return {}
     by: dict = {}
     for asset, _rk, _plat, value in portfolio.iter_values(state):
-        if asset.asset_class != 'rf':
+        if asset.asset_class != 'rf' and not skip(asset):
             by[key_fn(asset)] = by.get(key_fn(asset), 0) + value
-    return sum(max(0.0, v / invested * 100 - limit) for v in by.values())
+    return {k: max(0.0, v / invested * 100 - limit) for k, v in by.items()}
 
 
 class IssuerLimit:
     name, hard = 'IssuerLimit', True
 
+    def breakdown(self, state, cfg):
+        return _excess_by(state, lambda a: a.issuer, state.snapshot.asset_limit_pct)
+
     def violation(self, state, cfg):
-        return _excess(state, lambda a: a.issuer, state.snapshot.asset_limit_pct)
+        return sum(self.breakdown(state, cfg).values())
 
 
 class SectorLimit:
+    """ETFs (R15) ficam fora do limite de setor, mas seguem no limite por emissor."""
     name, hard = 'SectorLimit', True
 
+    def breakdown(self, state, cfg):
+        return _excess_by(state, lambda a: a.sector, state.snapshot.sector_limit_pct,
+                          skip=lambda a: a.product.startswith('ETF'))
+
     def violation(self, state, cfg):
-        return _excess(state, lambda a: a.sector, state.snapshot.sector_limit_pct)
+        return sum(self.breakdown(state, cfg).values())
 
 
 class ClassBand:
@@ -93,6 +101,10 @@ def check(before, after, cfg: Config, rules=RULES) -> list:
         if not is_hard(r, cfg):
             continue
         v0, v1 = r.violation(before, cfg), r.violation(after, cfg)
-        if v1 > v0 + EPS:
+        worse = v1 > v0 + EPS
+        if hasattr(r, 'breakdown'):  # R17: reprova se o excesso de QUALQUER chave aumenta
+            b0, b1 = r.breakdown(before, cfg), r.breakdown(after, cfg)
+            worse = any(v > b0.get(k, 0.0) + EPS for k, v in b1.items())
+        if worse:
             out.append({'rule': r.name, 'before': v0, 'after': v1})
     return out

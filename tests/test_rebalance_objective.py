@@ -180,13 +180,114 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(rules._months_before(date(2026, 8, 31), 6), date(2026, 2, 28))
         self.assertEqual(rules._months_before(date(2026, 1, 15), 6), date(2025, 7, 15))
 
-    def test_class_band_and_risk_bands_reported(self):
+
+OLD = date(2025, 1, 1)
+
+
+def hold(snapshot, quantities, cash=0, bought_at=OLD):
+    """Estado com posicoes exatas {ticker: quantidade}, na primeira rota de cada ativo."""
+    holdings = {}
+    for t, q in quantities.items():
+        a = next(x for x in snapshot.assets if x.ticker == t)
+        r = a.routes[0]
+        holdings[(a.id, r.key, r.platform)] = (Decimal(q), 1, bought_at)
+    return replace(portfolio.initial(snapshot, cash), holdings=holdings)
+
+
+class BandTests(unittest.TestCase):
+    """Valores: CDB01 1c/un (baixo), ETFBR11 10000 (medio), T0013 3000 (alto), T0023 2000 (muito alto se q<50)."""
+    def setUp(self):
+        self.s = snap(changes={'T0023': {'quality': 40}})
+
+    def risk(self, **q):
+        return rules.RiskBands().violation(hold(self.s, q), CFG)
+
+    def test_risk_low_shortfall(self):   # baixo 10% (min 20) -> 10; alto 45% ok
+        self.assertAlmostEqual(self.risk(CDB01=100000, ETFBR11=45, T0013=150), 10.0)
+
+    def test_risk_high_shortfall(self):  # alto 10% (min 20) -> 10
+        self.assertAlmostEqual(self.risk(CDB01=300000, ETFBR11=60, T0013='33.33333333'), 10.0)
+
+    def test_risk_high_excess(self):     # alto 50% (max 45) -> 5
+        self.assertAlmostEqual(self.risk(CDB01=200000, ETFBR11=30, T0013='166.66666667'), 5.0)
+
+    def test_risk_very_high_excess(self):  # muito alto 15% (max 7) -> 8; alto+muito alto 35% ok
+        self.assertAlmostEqual(self.risk(CDB01=200000, ETFBR11=45, T0013='66.66666667', T0023=75), 8.0)
+
+    def test_class_band(self):  # rf 10 (|10-25|-5=10), nacional 45 (5), intl 30 (0), fii 15 (0) -> 15
+        st = hold(self.s, {'CDB01': 100000, 'ETFBR11': 45, 'ETFUS11': 25, 'FII01': 150})
+        self.assertAlmostEqual(rules.ClassBand().violation(st, CFG), 15.0)
+
+    def test_check_rejects_worsening_preexisting_band_violation(self):
+        base = hold(self.s, {'CDB01': 100000, 'ETFBR11': 45, 'T0013': 150})
+        worse = buy(base, fx.ETFBR11, '10')
+        self.assertEqual(rules.check(base, worse, CFG, (rules.RiskBands(),))[0]['rule'], 'RiskBands')
+        better = portfolio.buy(base, fx.CDB01, 'offer', None, Decimal(50000), CFG)
+        self.assertEqual(rules.check(base, better, CFG, (rules.RiskBands(),)), [])
+        cb = hold(self.s, {'CDB01': 100000, 'ETFBR11': 45, 'ETFUS11': 25, 'FII01': 150})
+        self.assertEqual(rules.check(cb, buy(cb, fx.ETFBR11, '10'), CFG, (rules.ClassBand(),))[0]['rule'], 'ClassBand')
+        self.assertEqual(rules.check(cb, portfolio.buy(cb, fx.CDB01, 'offer', None, Decimal(100000), CFG),
+                                     CFG, (rules.ClassBand(),)), [])
+
+
+class ExtraRuleTests(unittest.TestCase):
+    def test_etf_exempt_from_sector_not_issuer(self):   # R15
+        st = hold(snap(), {'CDB01': 500000, 'ETFBR11': 50})
+        self.assertEqual(rules.SectorLimit().violation(st, CFG), 0)
+        self.assertAlmostEqual(rules.IssuerLimit().violation(st, CFG), 30.0)
+
+    def test_issuer_limit_checked_per_key(self):   # R17: A 30%->16,5% mas B 19%->27,5%
+        before = hold(snap(), {'T0013': 100, 'T0023': 95, 'CDB01': 510000})
+        mid = portfolio.sell(before, fx.T0013, 'b3', None, Decimal(50), CFG)
+        after = buy(mid, fx.T0023, '30')
+        self.assertLess(rules.IssuerLimit().violation(after, CFG), rules.IssuerLimit().violation(before, CFG))
+        self.assertEqual(rules.check(before, after, CFG, (rules.IssuerLimit(),))[0]['rule'], 'IssuerLimit')
+
+    def test_issuer_limit_ignores_rf_issuer(self):
+        self.assertEqual(rules.IssuerLimit().violation(hold(snap(), {'CDB01': 500000, 'ETFBR11': 10}), CFG), 0)
+
+    def test_min_holding_allows_sale_without_purchase_date(self):
+        st = hold(snap(), {'T0023': 50}, bought_at=None)
+        out = portfolio.sell(st, fx.T0023, 'b3', None, Decimal(10), CFG)
+        self.assertEqual(rules.MinHolding().violation(out, CFG), 0)
+
+    def test_total_identity_fractional(self):
+        s = snap(changes={'EXT01': {'routes': (Route('direct', 'inter', 33333, True, 0),
+                                               Route('bdr', None, 5000, False, 0))}})
+        st = portfolio.initial(s, 1_000_000)
+        for step in (lambda x: portfolio.buy(x, fx.EXT01, 'direct', 'inter', Decimal('0.5'), CFG),
+                     lambda x: portfolio.buy(x, fx.EXT01, 'direct', 'inter', Decimal('0.3'), CFG),
+                     lambda x: portfolio.sell(x, fx.EXT01, 'direct', 'inter', Decimal('0.7'), CFG)):
+            out = step(st)
+            op = out.ops[-1]
+            self.assertEqual(portfolio.total(st) - op.cost_cents - op.tax_cents, portfolio.total(out))
+            st = out
+
+    def test_nonpositive_quantity_rejected(self):
+        st = portfolio.initial(snap(), 1_000_000)
+        for q in ('0', '-1'):
+            with self.assertRaises(ValueError):
+                buy(st, fx.T0013, q)
+            with self.assertRaises(ValueError):
+                portfolio.sell(st, fx.T0013, 'b3', None, Decimal(q), CFG)
+
+    def test_warnings_deduped_by_ticker(self):
         st = portfolio.initial(snap(), 0)
-        self.assertGreaterEqual(rules.ClassBand().violation(st, CFG), 0)
-        w = objective.class_weights(st)
-        exp = sum(max(0, abs(w.get(c, 0) - t) - 5) for c, t in st.snapshot.class_targets.items())
-        self.assertAlmostEqual(rules.ClassBand().violation(st, CFG), exp)
-        self.assertGreaterEqual(rules.RiskBands().violation(st, CFG), 0)
+        h = dict(st.holdings)
+        h[(fx.ETFXX11, 'b3', 'other')] = (Decimal(1), 1, None)
+        self.assertEqual(len(objective.warnings(replace(st, holdings=h))), 1)
+
+    def test_crypto_tier_and_zero_return(self):
+        s = snap(changes={'T0023': {'asset_class': 'crypto', 'product': 'Cripto', 'sector': 'Cripto'}})
+        a = next(x for x in s.assets if x.ticker == 'T0023')
+        self.assertEqual(risk.tier(a, s, CFG), 'very_high')
+        self.assertEqual(objective.ExpectedReturn().value(hold(s, {'T0023': 100}), CFG), 0)
+
+    def test_risk_rf_unlisted_product_is_medium_and_thematic_accent(self):
+        s = snap(changes={'CDB01': {'product': 'CRI'}, 'ETFBR11': {'sector': 'Tematico'}})
+        t = risk.tiers(s)
+        self.assertEqual(t[fx.CDB01], 'medium')
+        self.assertEqual(t[fx.ETFBR11], 'very_high')
 
 
 if __name__ == '__main__':

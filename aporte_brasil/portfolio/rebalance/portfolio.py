@@ -68,7 +68,7 @@ def value_by(state: SimState, key: str) -> dict:
                 continue
             k = asset.region
         elif key == 'risk':
-            k = risk.tier(asset, state.snapshot, None)
+            k = risk.tiers(state.snapshot)[asset.id]
         else:
             raise ValueError(f'Chave desconhecida: {key}.')
         out[k] = out.get(k, 0) + value
@@ -87,15 +87,19 @@ def total(state: SimState) -> int:
 
 
 def buy(state: SimState, asset_id: int, route_key: str, platform, quantity: Decimal, cfg: Config) -> SimState:
+    """Compra com custo. Um aporte em posicao existente zera bought_at da posicao inteira (vira hoje)."""
+    if quantity <= 0:
+        raise ValueError('Quantidade deve ser maior que zero.')
     asset = asset_of(state, asset_id)
     route = route_of(asset, route_key)
-    gross = _cents(quantity * route.price_cents)
+    key = (asset_id, route_key, platform)
+    old_qty, old_avg, _ = state.holdings.get(key, (Decimal(0), 0, None))
+    price = route.price_cents
+    gross = _cents((old_qty + quantity) * price) - _cents(old_qty * price)  # total fecha ao centavo
     trade = costs.trade_cost(route, gross, cfg)
     cost = trade
     if route_key == 'direct':
         cost += costs.remittance_cost(gross, platform, True, platform not in state.remitted, cfg)
-    key = (asset_id, route_key, platform)
-    old_qty, old_avg, _ = state.holdings.get(key, (Decimal(0), 0, None))
     avg = _cents((old_qty * old_avg + gross + trade) / (old_qty + quantity))
     holdings = {**state.holdings, key: (old_qty + quantity, avg, state.snapshot.today)}
     remitted = dict(state.remitted)
@@ -107,13 +111,15 @@ def buy(state: SimState, asset_id: int, route_key: str, platform, quantity: Deci
 
 
 def sell(state: SimState, asset_id: int, route_key: str, platform, quantity: Decimal, cfg: Config) -> SimState:
+    if quantity <= 0:
+        raise ValueError('Quantidade deve ser maior que zero.')
     asset = asset_of(state, asset_id)
     route = route_of(asset, route_key)
     key = (asset_id, route_key, platform)
     held, avg, bought_at = state.holdings.get(key, (Decimal(0), 0, None))
     if quantity > held:
         raise ValueError(f'Venda acima da posição de {asset.ticker}.')
-    gross = _cents(quantity * route.price_cents)
+    gross = _cents(held * route.price_cents) - _cents((held - quantity) * route.price_cents)
     cost = costs.trade_cost(route, gross, cfg)
     if route_key == 'direct':
         cost += costs.remittance_cost(gross, platform, False, False, cfg)

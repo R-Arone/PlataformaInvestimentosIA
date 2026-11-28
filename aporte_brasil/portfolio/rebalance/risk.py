@@ -15,10 +15,12 @@ def _base(asset: Asset) -> str:
     if asset.product == 'Tesouro':
         return 'medium'
     if asset.product.startswith('ETF'):
-        return 'very_high' if ('setorial' in sector or 'temático' in sector) else 'medium'
+        return 'very_high' if (any(w in sector for w in ('setorial', 'temático', 'tematico'))) else 'medium'
     if asset.product == 'FII':
         return 'medium' if ('papel' in sector or 'receb' in sector) else 'high'
-    return 'high'
+    if asset.product in ('Ação B3', 'BDR', 'Ação estrangeira') or asset.asset_class != 'rf':
+        return 'high'
+    return 'medium'  # renda fixa fora da lista (CRI, CRA, fundo RF, previdencia...)
 
 
 def _high_volatility(asset: Asset, snapshot: Snapshot) -> bool:
@@ -37,3 +39,18 @@ def tier(asset: Asset, snapshot: Snapshot, cfg) -> str:
     if (asset.quality is not None and asset.quality < 50) or _high_volatility(asset, snapshot):
         i = min(i + 1, len(TIERS) - 1)
     return TIERS[i]
+
+
+_CACHE: dict = {}
+
+
+def tiers(snapshot: Snapshot) -> dict:
+    """Faixa de cada ativo (id -> faixa), calculada uma vez por snapshot."""
+    hit = _CACHE.get(id(snapshot))
+    if hit is not None and hit[0] is snapshot:
+        return hit[1]
+    if len(_CACHE) >= 16:
+        _CACHE.clear()
+    out = {a.id: tier(a, snapshot, None) for a in snapshot.assets}
+    _CACHE[id(snapshot)] = (snapshot, out)
+    return out
