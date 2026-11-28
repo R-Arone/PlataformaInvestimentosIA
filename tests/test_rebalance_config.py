@@ -24,7 +24,6 @@ class RebalanceConfigTests(unittest.TestCase):
 
     def test_snapshot_json_roundtrip_with_none(self):
         from dataclasses import replace
-        from datetime import date
         s = rebalance_fixtures.snapshot(usd_brl=None)
         a = s.assets[0]
         a = replace(a, positions=(replace(a.positions[0], bought_at=None),))

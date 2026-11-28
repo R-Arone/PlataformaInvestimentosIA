@@ -1,4 +1,5 @@
 import unittest
+from datetime import date
 
 from aporte_brasil.portfolio.rebalance import config, costs
 from aporte_brasil.portfolio.rebalance.model import Route
@@ -32,8 +33,13 @@ class RebalanceCostsTests(unittest.TestCase):
     def test_outbound_remittance(self):
         self.assertEqual(costs.remittance_cost(1_000_000, 'inter', True, True, cfg), 21_000)  # 1,1% + 1,0%
 
-    def test_inbound_no_iof(self):
-        self.assertEqual(costs.remittance_cost(1_000_000, 'xp', False, False, cfg), 10_000)
+    def test_inbound_iof_and_spread(self):
+        self.assertEqual(costs.remittance_cost(1_000_000, 'xp', False, False, cfg), 23_800)  # 2,0% + 0,38%
+
+    def test_fixed_fee_not_charged_inbound(self):
+        c = config.load(overrides={'remittance_fixed_cents': {'inter': 500, 'xp': 0}})
+        self.assertEqual(costs.remittance_cost(10_000, 'inter', False, True, c),
+                         costs.remittance_cost(10_000, 'inter', False, False, c))
 
     def test_fixed_fee_only_first(self):
         c = config.load(overrides={'remittance_fixed_cents': {'inter': 500, 'xp': 0}})
@@ -45,10 +51,10 @@ class RebalanceCostsTests(unittest.TestCase):
             costs.remittance_cost(1_000, 'outra', True, True, cfg)
 
     def test_every_default_has_source(self):
-        for k in ('iof', 'spread_inter', 'spread_xp', 'b3_fee'):
+        for k in ('iof', 'iof_inbound', 'spread_inter', 'spread_xp', 'b3_fee'):
             s = costs.COST_SOURCES[k]
             self.assertTrue(s['url'].startswith('https://'))
-            self.assertTrue(s['title']); self.assertEqual(s['checked'], '2026-11-28')
+            self.assertTrue(s['title']); date.fromisoformat(s['checked'])
 
 
 if __name__ == '__main__':

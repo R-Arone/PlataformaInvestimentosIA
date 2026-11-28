@@ -23,7 +23,8 @@ class Config:
     critical_pp: float = 2.0
     bayes_max_pp: float = 1.0
     iof_pct: float = 1.1
-    spread_pct: dict = _d(inter=1.0, xp=1.0)
+    iof_inbound_pct: float = 0.38
+    spread_pct: dict = _d(inter=1.0, xp=2.0)
     remittance_fixed_cents: dict = _d(inter=0, xp=0)
     b3_fee_pct: float = 0.03
     brokerage_cents: int = 0
@@ -70,7 +71,7 @@ PROFILES = {
     },
 }
 
-_PCT_FIELDS = ('discount_full_below_pct', 'overvalued_full_above_pct', 'iof_pct', 'b3_fee_pct',
+_PCT_FIELDS = ('discount_full_below_pct', 'overvalued_full_above_pct', 'iof_pct', 'iof_inbound_pct', 'b3_fee_pct',
                'risk_low_min', 'risk_high_min', 'risk_high_max', 'risk_very_high_max',
                'pessimistic_limit_pct', 'class_band_pp', 'region_band_pp')
 _NONNEG = ('international_real_usd', 'quality_max_pp', 'discount_max_pp', 'overvalued_max_pp',
