@@ -42,17 +42,21 @@ def sale_tax(asset: Asset, position: Position, quantity: Decimal, price_cents: i
     """Imposto de uma venda, novo livro e explicacao.
 
     ganho = quantidade x (preco - custo medio); aliquota = cfg.ir_pct[produto].
-    - Acao B3: vendas do mes + esta <= isencao -> 0 (prejuizo ainda soma ao
-      carry da categoria). Se esta venda cruza o limite, tributa ganhos
-      anteriores do mes + ganho atual, liquidos de prejuizo acumulado; se ja
-      estava acima, tributa so o ganho atual liquido. Somente Acao B3 entra em
-      month_sales/month_gains.
+    - Acao B3: ganhos e perdas entram so em month_gains (nunca no carry dentro do
+      mes simulado). Vendas do mes + esta <= isencao -> imposto 0. Mes tributavel
+      (cruza agora ou ja estava acima): imposto = pct x max(0, liquido_depois - carry)
+      - pct x max(0, liquido_antes - carry), liquido_depois = month_gains + ganho;
+      liquido_antes = month_gains se ja estava acima, 0 se esta venda cruza. Nunca
+      negativo (sem restituicao). O carry de br_common NAO e consumido nesse
+      caminho: e reaplicado contra o liquido do mes a cada venda, o que evita uso
+      duplo entre vendas sucessivas (o abatimento aparece em carry_used_cents).
     - BDR, ETF RV (br_common) e FII: sem isencao; ganho liquido do carry da
-      categoria (que e consumido); prejuizo soma |perda| ao carry.
+      categoria (consumido); prejuizo soma |perda| ao carry.
     - Estrangeira: tax = pct x max(0, liquido_depois) - pct x max(0, liquido_antes),
-      onde liquido = foreign_year_net_cents; o acrescimo tributavel e reduzido
-      pelo carry 'foreign' (consumido) e o imposto nunca e negativo. A perda
-      entra apenas no liquido anual (nao no carry, para nao contar duas vezes).
+      onde liquido = foreign_year_net_cents; o acrescimo tributavel (>= 0) e
+      reduzido pelo carry 'foreign' (consumido) e o imposto e limitado a 0 (sem
+      restituicao de imposto ja pago). A perda entra apenas no liquido anual
+      (nao no carry, para nao contar duas vezes).
     """
     category = CATEGORIES.get(asset.product)
     if category is None:
@@ -65,35 +69,43 @@ def sale_tax(asset: Asset, position: Position, quantity: Decimal, price_cents: i
     available = carry.get(category, 0)
     used = 0
     exempt = crossed = False
+    taxable = 0
     sales, gains, foreign = (ledger.month_sales_br_cents, ledger.month_gains_br_cents,
                              ledger.foreign_year_net_cents)
 
+    def set_carry(value):
+        if value > 0:
+            carry[category] = value
+        else:
+            carry.pop(category, None)
+
     if category == 'foreign':
         increment = max(0, foreign + gain) - max(0, foreign)
-        used = min(available, increment)
-        taxable = increment - used
+        used = min(available, max(0, increment))
+        taxable = max(0, increment - used)
         foreign += gain
         if used:
-            carry[category] = available - used
+            set_carry(available - used)
+    elif asset.product == 'Ação B3':
+        gross = _cents(quantity * Decimal(price_cents))
+        limit = cfg.br_exemption_cents
+        exempt = sales + gross <= limit
+        crossed = sales <= limit < sales + gross
+        net_after = gains + gain
+        if not exempt:
+            net_before = 0 if crossed else gains
+            taxable_after = max(0, net_after - available)
+            taxable = max(0, taxable_after - max(0, net_before - available))
+            used = min(available, max(0, net_after)) - min(available, max(0, net_before))
+        sales += gross
+        gains = net_after
     else:
-        if asset.product == 'Ação B3':
-            gross = _cents(quantity * Decimal(price_cents))
-            limit = cfg.br_exemption_cents
-            exempt = sales + gross <= limit
-            crossed = sales <= limit < sales + gross
-            base = gains + gain if crossed else gain
-            sales += gross
-            gains += gain
+        if gain > 0:
+            used = min(available, gain)
+            taxable = gain - used
+            set_carry(available - used)
         else:
-            base = gain
-        if exempt or base <= 0:
-            taxable = 0
-        else:
-            used = min(available, base)
-            taxable = base - used
-            carry[category] = available - used
-        if gain < 0:
-            carry[category] = carry.get(category, 0) + (-gain)
+            set_carry(available - gain)
 
     tax = _tax(taxable, pct)
     new = replace(ledger, month_sales_br_cents=sales, month_gains_br_cents=gains,

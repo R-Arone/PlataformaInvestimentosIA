@@ -40,11 +40,11 @@ class SaleTaxTest(unittest.TestCase):
         self.assertEqual(tax, 0)
         self.assertTrue(why['exempt'])
 
-    def test_exempt_does_not_consume_carry_but_loss_adds(self):
+    def test_exempt_does_not_consume_carry_and_loss_nets_in_month(self):
         _, new, _ = sell('Ação B3', 10, 15_000, 10_000, carry={'br_common': 1_000})
         self.assertEqual(new.carry_losses_cents['br_common'], 1_000)
         _, new, _ = sell('Ação B3', 10, 5_000, 10_000)
-        self.assertEqual(new.carry_losses_cents['br_common'], 50_000)
+        self.assertNotIn('br_common', new.carry_losses_cents)
         self.assertEqual(new.month_gains_br_cents, -50_000)
 
     def test_crossing_uses_carry(self):
@@ -52,8 +52,37 @@ class SaleTaxTest(unittest.TestCase):
                              month_gains=200_000, carry={'br_common': 100_000})
         self.assertEqual(tax, 90_000)
         self.assertEqual(why['carry_used_cents'], 100_000)
-        self.assertEqual(new.carry_losses_cents['br_common'], 0)
+        self.assertEqual(new.carry_losses_cents['br_common'], 100_000)
 
+    def test_crossing_with_negative_month_gains(self):
+        tax, new, _ = sell('Ação B3', 10, 20_000, 10_000, month_sales=1_900_000, month_gains=-50_000)
+        self.assertEqual(tax, 7_500)
+        self.assertNotIn('br_common', new.carry_losses_cents)
+
+    def test_crossing_with_carry_larger_than_base(self):
+        tax, new, why = sell('Ação B3', 100, 15_000, 10_000, month_sales=1_900_000,
+                             carry={'br_common': 900_000})
+        self.assertEqual(tax, 0)
+        self.assertEqual(why['carry_used_cents'], 500_000)
+        self.assertEqual(new.carry_losses_cents['br_common'], 900_000)
+
+    def test_crossing_negative_gain_with_prior_gains(self):
+        tax, new, _ = sell('Ação B3', 100, 15_000, 20_000, month_sales=1_900_000, month_gains=800_000)
+        self.assertEqual(tax, 45_000)  # 15% x (800.000 - 500.000)
+        self.assertEqual(new.month_gains_br_cents, 300_000)
+        self.assertNotIn('br_common', new.carry_losses_cents)
+
+    def test_successive_taxable_sales_do_not_reuse_carry(self):
+        carry = {'br_common': 100_000}
+        tax1, led, _ = sell('Ação B3', 100, 15_000, 10_000, month_sales=1_900_000, carry=carry)
+        self.assertEqual(tax1, 60_000)  # 15% x (500.000 - 100.000)
+        base = fx.snapshot().assets[0]
+        pos = Position('b3', None, Decimal(10), 10_000, None)
+        asset = replace(base, product='Ação B3', positions=(pos,))
+        tax2, _, _ = sale_tax(asset, pos, Decimal(10), 15_000, led, config.load())
+        self.assertEqual(tax2, 7_500)  # so o ganho novo; carry nao abate de novo
+        self.assertEqual(tax1 + tax2, 67_500)  # 15% x (600.000 - 100.000 de carry)
+    
     def test_bdr_no_exemption(self):
         tax, new, _ = sell('BDR', 10, 20_000, 10_000)
         self.assertEqual(tax, 15_000)
@@ -64,7 +93,7 @@ class SaleTaxTest(unittest.TestCase):
         tax, new, why = sell('BDR', 10, 20_000, 10_000, carry={'br_common': 40_000})
         self.assertEqual(tax, 9_000)
         self.assertEqual(why['carry_used_cents'], 40_000)
-        self.assertEqual(new.carry_losses_cents['br_common'], 0)
+        self.assertNotIn('br_common', new.carry_losses_cents)
 
     def test_carry_partially_used(self):
         _, new, _ = sell('BDR', 10, 20_000, 10_000, carry={'br_common': 300_000})
@@ -85,10 +114,19 @@ class SaleTaxTest(unittest.TestCase):
         self.assertEqual(tax, 0)
         self.assertEqual(new.foreign_year_net_cents, -5_000)
 
+    def test_foreign_loss_with_positive_prior_net_leaves_carry(self):
+        tax, new, why = sell('Ação estrangeira', 1, 40_000, 50_000, foreign_year=5_000,
+                             carry={'foreign': 2_000})
+        self.assertEqual(tax, 0)
+        self.assertEqual(why['carry_used_cents'], 0)
+        self.assertEqual(new.carry_losses_cents, {'foreign': 2_000})
+        _, new, _ = sell('Ação estrangeira', 1, 40_000, 50_000, foreign_year=5_000)
+        self.assertEqual(new.carry_losses_cents, {})
+
     def test_foreign_carry_used(self):
         tax, new, _ = sell('Ação estrangeira', 1, 60_000, 50_000, carry={'foreign': 4_000})
         self.assertEqual(tax, 900)
-        self.assertEqual(new.carry_losses_cents['foreign'], 0)
+        self.assertNotIn('foreign', new.carry_losses_cents)
 
     def test_fii_20pct_own_category(self):
         tax, _, why = sell('FII', 10, 11_000, 10_000, carry={'br_common': 99_999})
