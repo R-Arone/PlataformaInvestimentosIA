@@ -1,0 +1,314 @@
+"""Adaptador do estado do app para o simulador de rebalanceamento e endpoint local (dados fictícios)."""
+import copy
+from datetime import date, timedelta
+from decimal import Decimal
+from http.server import ThreadingHTTPServer
+import http.client
+import json
+import sys
+import threading
+import unittest
+from unittest.mock import patch
+
+import test_app as baseline
+from test_long_term import LocalApp, asset
+from aporte_brasil.market import recommendation_signals
+from aporte_brasil.portfolio import portfolio_strategy
+from aporte_brasil.portfolio.rebalance import adapter, config
+
+app = baseline.app
+DAY = LocalApp.today()
+
+
+def held(row, qty, price, institution='XP', bought='2026-01-10'):
+    row['snapshots']['quote']['data']['price'] = price
+    row['value'] = qty * price
+    pool = dict(institution=institution, quantity=qty, cost=qty * price * .8, realized=0.0, average=price * .8)
+    row['position'] = dict(quantity=qty, cost=pool['cost'], average=pool['average'], realized=0.0, institutions=[pool])
+    row['trades'] = [dict(id=row['id'] * 10, side='buy', quantity=qty, price=price * .8, fees=0,
+                          date=bought, institution=institution)]
+    return row
+
+
+def history(row, n=120):
+    end = DAY - timedelta(days=1)
+    pts = [{'date': (end - timedelta(days=n - 1 - i)).isoformat(), 'close': 10 * (1 + .01 * (-1) ** i)}
+           for i in range(n)]
+    row['snapshots']['history'] = {'data': {'prices': pts}, 'asof': end.isoformat(),
+                                   'retrieved_at': '2026-06-14T22:00:00+00:00'}
+
+
+def local_app(macro=True, fixed=None):
+    local = LocalApp()
+    t13 = held(asset(1, ticker='T0013'), 100, 10)
+    history(t13)
+    followed = asset(2, ticker='T0023')
+    followed['position'] = dict(quantity=0, cost=0, average=0, realized=0, institutions=[])
+    ext = held(asset(3, typ='foreign', ticker='EXT01', sector='Tecnologia'), 2, 500, institution='Inter')
+    ext['exposure'] = {'scope': 'US', 'asset_class': 'equity', 'focus': 'sector', 'profiles': []}
+    ext.pop('company_research')
+    etf = held(asset(4, typ='etf', ticker='ETFXX11', sector='ETF · Ações exterior'), 10, 90)
+    etf['exposure'] = {'scope': 'UNKNOWN', 'asset_class': 'unknown', 'focus': 'unknown', 'profiles': []}
+    etf.pop('company_research')
+    rows = [t13, followed, ext, etf]
+    targets = {'rf': 30, 'national': 40, 'international': 30, 'fii': 0, 'crypto': 0, 'other': 0}
+    cfg = dict(allocation_targets=targets, allocation_overrides={}, asset_limit=20, sector_limit=40)
+    fixed = [dict(id=1, name='CDB01', type='CDB', balance=10000.0, balance_date=DAY.isoformat(), indexer='CDI',
+                  rate=100, tax=15, fee=0, institution='Banco Z', metadata={})] if fixed is None else fixed
+    macros = {k: {'value': v, 'asof': DAY.isoformat()} for k, v in
+              (('selic', 15.0), ('cdi', 14.9), ('ipca', 5.0), ('usd', 5.0))} if macro else {}
+    local.data = dict(assets=rows, fixed=fixed, settings=cfg, macro=macros,
+                      valuation_cases={r['ticker']: {'saved_at': local.now()} for r in rows})
+    local.data['allocation'] = portfolio_strategy.allocation(rows, fixed, cfg, local.age)
+    return local
+
+
+def by_ticker(snapshot):
+    return {a.ticker: a for a in snapshot.assets}
+
+
+class SnapshotTests(unittest.TestCase):
+    def test_snapshot_from_synthetic_app(self):
+        local = local_app()
+        before = copy.deepcopy(local.data)
+        s = adapter.snapshot_from_app(local, {'mode': 'aporte', 'amount': 1000})
+        self.assertEqual(local.data, before)
+        self.assertTrue({a.ticker for a in s.assets} >= {'T0013', 'T0023', 'EXT01', 'ETFXX11', 'CDB01'})
+        self.assertTrue(all(a.asset_class in portfolio_strategy.CLASSES for a in s.assets))
+        a = by_ticker(s)
+        t = a['T0013']
+        self.assertEqual((t.asset_class, t.region, t.product, t.issuer), ('national', 'BR', 'Ação B3', 'stock:T001'))
+        self.assertEqual(t.quality, 100)
+        self.assertAlmostEqual(t.discount, 50.0)  # preço 10 contra referência 20: positivo = abaixo
+        self.assertFalse(t.critical_fail)
+        self.assertIsNone(t.bayes_pp)
+        self.assertIsNotNone(t.volatility)
+        self.assertGreater(t.volatility, 0)
+        self.assertEqual(t.routes[0].key, 'b3')
+        self.assertEqual(t.routes[0].price_cents, 1000)
+        self.assertEqual(t.positions[0].quantity, Decimal(100))
+        self.assertEqual(t.positions[0].avg_cost_cents, 800)
+        self.assertEqual(t.positions[0].bought_at, date(2026, 1, 10))
+        e = a['EXT01']
+        self.assertEqual((e.asset_class, e.region, e.product), ('international', 'US', 'Ação estrangeira'))
+        self.assertEqual([(r.key, r.platform, r.price_cents) for r in e.routes], [('direct', 'inter', 50000)])
+        self.assertEqual(e.positions[0].platform, 'inter')
+        self.assertEqual(a['ETFXX11'].region, 'UNKNOWN')
+        self.assertIsNone(a['ETFXX11'].volatility)  # sem histórico local
+        cdb = a['CDB01']
+        self.assertEqual((cdb.asset_class, cdb.product, cdb.routes[0].key, cdb.routes[0].price_cents),
+                         ('rf', 'CDB', 'offer', 100))
+        self.assertEqual(cdb.positions[0].quantity, Decimal('10000'))
+        self.assertIsNotNone(cdb.fixed_rate_real)
+        self.assertFalse(cdb.is_cash)
+        selic = a['TESOURO-SELIC']
+        self.assertTrue(selic.is_cash)
+        self.assertEqual(selic.positions, ())
+        self.assertEqual(selic.routes[0].key, 'treasury')
+        self.assertEqual(s.rf_reference_real, 10.0)  # Selic − IPCA
+        self.assertEqual(s.usd_brl, Decimal('5.0'))
+        self.assertEqual(s.class_targets['national'], 40)
+        self.assertEqual((s.asset_limit_pct, s.sector_limit_pct), (20, 40))
+        self.assertEqual(s.today, DAY)
+        self.assertEqual(len({x.id for x in s.assets}), len(s.assets))
+
+    def test_followed_asset_has_no_position(self):
+        a = by_ticker(adapter.snapshot_from_app(local_app(), {'mode': 'aporte', 'amount': 1000}))['T0023']
+        self.assertEqual(a.positions, ())
+        self.assertEqual(a.routes[0].key, 'b3')
+        self.assertEqual(a.routes[0].quote_age_days, 0)
+
+    def test_held_tesouro_selic_is_cash_and_no_synthetic(self):
+        fixed = [dict(id=7, name='Tesouro Selic 2031', type='Tesouro', balance=5000.0, balance_date=DAY.isoformat(),
+                      indexer='Selic', rate=0.1, tax=15, fee=0, institution='Inter', metadata={})]
+        s = adapter.snapshot_from_app(local_app(fixed=fixed), {'mode': 'aporte', 'amount': 1000})
+        cash = [a for a in s.assets if a.is_cash]
+        self.assertEqual([a.ticker for a in cash], ['Tesouro Selic 2031'])
+        self.assertEqual(cash[0].routes[0].key, 'treasury')
+        self.assertNotIn('TESOURO-SELIC', by_ticker(s))
+
+    def test_ai_score_maps_to_bayes(self):
+        signal = dict(available=True, score=80, models=[], reason='', horizon=20)
+        with patch.object(recommendation_signals, 'ai', return_value=signal):
+            a = by_ticker(adapter.snapshot_from_app(local_app(), {'mode': 'aporte', 'amount': 1000}))
+        self.assertAlmostEqual(a['T0013'].bayes_pp, .6)
+
+    def test_debt_or_governance_failure_is_critical(self):
+        local = local_app()
+        checks = local.data['assets'][0]['company_research']['study']['groups']
+        checks.append({'key': 'governance', 'checks': [{'key': 'tag_along', 'label': 'Tag along', 'status': 'fail'}]})
+        self.assertTrue(by_ticker(adapter.snapshot_from_app(local, {'amount': 1000}))['T0013'].critical_fail)
+        checks[-1] = {'key': 'sector', 'checks': [{'key': 'debt_equity', 'label': 'Dívida', 'status': 'fail'}]}
+        self.assertTrue(by_ticker(adapter.snapshot_from_app(local, {'amount': 1000}))['T0013'].critical_fail)
+
+    def test_fallbacks_without_macro_and_unknown_institution(self):
+        local = local_app(macro=False)
+        local.data['assets'][2]['position']['institutions'][0]['institution'] = 'Banco Y'
+        rep = adapter.run(local, {'mode': 'aporte', 'amount': 1000, 'default_platform': 'xp'})
+        text = ' '.join(rep['warnings'])
+        self.assertIn('RF de referência', text)
+        self.assertIn('EXT01', text)
+        self.assertEqual(rep['premises']['rf_reference_real'], 6.0)
+        self.assertIsNone(rep['premises']['usd_brl'])
+        s = adapter.snapshot_from_app(local, {'amount': 1000, 'default_platform': 'xp', 'rf_reference_real': 7.5})
+        self.assertEqual(s.rf_reference_real, 7.5)
+        self.assertEqual(by_ticker(s)['EXT01'].positions[0].platform, 'xp')
+        self.assertEqual(by_ticker(s)['TESOURO-SELIC'].fixed_rate_real, 7.5)
+
+    def test_month_sales_override_and_underivable_warning(self):
+        local = local_app()
+        row = local.data['assets'][0]
+        row['trades'].append(dict(id=99, side='sell', quantity=10, price=12, fees=0,
+                                  date=DAY.replace(day=1).isoformat(), institution='XP'))
+        s, warnings = adapter._snapshot(local, adapter._inputs(local, {'amount': 1000}))
+        self.assertEqual(s.month_sales_br_cents, 12000)
+        self.assertEqual(s.month_gains_br_cents, 0)  # LocalApp não recalcula o custo médio
+        self.assertTrue(any('ganho' in w.lower() for w in warnings))
+        s = adapter.snapshot_from_app(local, {'amount': 1000, 'month_sales_br': 25000, 'month_gains_br': 3000,
+                                              'carry_losses': {'br_common': 100}, 'foreign_year_net': -50})
+        self.assertEqual((s.month_sales_br_cents, s.month_gains_br_cents), (2_500_000, 300_000))
+        self.assertEqual(s.carry_losses_cents, {'br_common': 10000})
+        self.assertEqual(s.foreign_year_net_cents, -5000)
+        s = adapter.snapshot_from_app(local, {'amount': None, 'carry_losses': {'fii': None}})
+        self.assertEqual(s.carry_losses_cents, {'fii': 0})
+
+    def test_region_targets_from_request(self):
+        s = adapter.snapshot_from_app(local_app(), {'amount': 1000, 'region_targets': {'US': 60, 'GLOBAL': 30, 'EM': 10}})
+        self.assertEqual(s.region_targets, {'US': 60.0, 'GLOBAL': 30.0, 'EM': 10.0})
+        cfg, _ = adapter.options(local_app(), {'amount': 1000})
+        self.assertEqual(cfg.lambda_region, 0)  # sem metas regionais, o desvio por região não pesa
+        cfg, _ = adapter.options(local_app(), {'amount': 1000, 'region_targets': {'US': 100}})
+        self.assertEqual(cfg.lambda_region, config.Config().lambda_region)
+
+
+class OptionsTests(unittest.TestCase):
+    def test_valid_options(self):
+        cfg, opts = adapter.options(local_app(), {'mode': 'venda_dirigida', 'asset_id': 1, 'quantity': 5,
+                                                   'keep_cash': True, 'profile': 'conservador',
+                                                   'overrides': {'horizon_years': 4}})
+        self.assertEqual(cfg.horizon_years, 4)
+        self.assertEqual(opts, {'mode': 'venda_dirigida', 'amount_cents': 0, 'asset_id': 1,
+                                'quantity': Decimal('5'), 'keep_cash': True, 'allow_reallocation': False,
+                                'profile': 'conservador'})
+        _, opts = adapter.options(local_app(), {'amount': 1234.567})
+        self.assertEqual((opts['mode'], opts['amount_cents']), ('aporte', 123457))
+
+    def test_invalid_options(self):
+        cases = [{'mode': 'especulacao'}, {'mode': 'venda_dirigida', 'amount': 100},
+                 {'mode': 'venda_dirigida', 'asset_id': 1}, {'mode': 'resgate'}]
+        cases += [{'amount': 1000, **extra} for extra in (
+            {'unknown': 1}, {'amount': True}, {'amount': -1}, {'amount': 'abc'}, {'asset_id': True},
+            {'asset_id': 1.5}, {'quantity': 0}, {'keep_cash': 'sim'}, {'allow_reallocation': 1},
+            {'profile': 'ousado'}, {'overrides': {'nao_existe': 1}}, {'overrides': []},
+            {'region_targets': {'US': 50}}, {'region_targets': {'BR': 100}}, {'region_targets': {'US': True}},
+            {'default_platform': 'banco'}, {'rf_reference_real': 'x'}, {'carry_losses': {'outra': 1}},
+            {'carry_losses': {'fii': -1}}, {'month_sales_br': -1})]
+        for data in cases:
+            with self.subTest(data=data), self.assertRaises(ValueError) as ctx:
+                adapter.options(local_app(), data)
+            self.assertTrue(str(ctx.exception))
+        with self.assertRaisesRegex(ValueError, 'Venda dirigida exige o ativo'):
+            adapter.options(local_app(), {'mode': 'venda_dirigida', 'quantity': 1})
+        with self.assertRaisesRegex(ValueError, 'inválid'):
+            adapter.options(local_app(), [])
+
+    def test_unknown_asset_and_missing_targets(self):
+        with self.assertRaisesRegex(ValueError, 'Ativo'):
+            adapter.run(local_app(), {'mode': 'venda_dirigida', 'asset_id': 999, 'quantity': 1})
+        local = local_app()
+        local.data['settings']['allocation_targets'] = None
+        with self.assertRaisesRegex(ValueError, 'metas'):
+            adapter.snapshot_from_app(local, {'amount': 1000})
+
+
+class RunTests(unittest.TestCase):
+    def test_run_returns_json_report(self):
+        local = local_app()
+        rep = adapter.run(local, {'mode': 'aporte', 'amount': 2000, 'region_targets': {'US': 60, 'GLOBAL': 30, 'EM': 10}})
+        json.dumps(rep)
+        self.assertEqual((rep['mode'], rep['profile']), ('aporte', 'padrao'))
+        self.assertEqual(rep['inputs']['amount_cents'], 200000)
+        self.assertTrue(rep['considered'])
+        spent = sum(o['gross'] + o['cost'] for o in rep['operations'] if o['side'] == 'buy')
+        self.assertLessEqual(spent, 200000)
+        self.assertIn('ETFXX11: exposição a conferir, fora da meta regional', rep['warnings'])
+        blocked = {r['ticker']: r['blocked'] for r in rep['considered']}
+        self.assertIn('Exposição a conferir', blocked['ETFXX11'])
+
+    def test_venda_dirigida_on_fixed_income_uses_negative_id(self):
+        rep = adapter.run(local_app(), {'mode': 'venda_dirigida', 'asset_id': -1, 'amount': 1000, 'keep_cash': True})
+        sells = [o for o in rep['operations'] if o['side'] == 'sell']
+        self.assertEqual([o['ticker'] for o in sells], ['CDB01'])
+
+
+class EndpointTests(unittest.TestCase):
+    setUp = baseline.AppTests.setUp
+    tearDown = baseline.AppTests.tearDown
+    asset = baseline.AppTests.asset
+    trade = baseline.AppTests.trade
+    complete = baseline.AppTests.complete
+
+    def serve(self):
+        with app.connect() as c:
+            c.execute("UPDATE settings SET value='false' WHERE key='auto_refresh'")
+        server = ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        modules = patch.dict(sys.modules, {app.__name__: app})  # outro teste pode ter recarregado o app
+        modules.start()
+        self.addCleanup(modules.stop)
+        return server.server_port
+
+    def post(self, port, data, csrf=None):
+        c = http.client.HTTPConnection('127.0.0.1', port, timeout=60)
+        c.request('POST', '/api/allocation/rebalance-search', json.dumps(data),
+                  {'Content-Type': 'application/json', 'X-CSRF-Token': app.CSRF if csrf is None else csrf})
+        r = c.getresponse()
+        body = json.loads(r.read())
+        c.close()
+        return r.status, body
+
+    def test_endpoint_returns_report(self):
+        aid = self.asset('ABCD3')
+        self.complete(aid)
+        first = app.today().replace(day=1)
+        self.trade(aid, qty=20, price=20, dt=first.isoformat())
+        self.trade(aid, 'sell', qty=5, price=30, dt=first.isoformat())
+        app.mutate('/api/settings', {'allocation_targets': {k: 100 if k == 'national' else 0
+                                                            for k in portfolio_strategy.CLASSES}})
+        port = self.serve()
+        with app.connect() as c:
+            before = c.serialize()
+        with patch.object(app, 'request_json', side_effect=AssertionError('Sem rede no simulador')):
+            status, body = self.post(port, {'mode': 'aporte', 'amount': 1000})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body['mode'], 'aporte')
+        self.assertIn('ABCD3', [r['ticker'] for r in body['considered']])
+        self.assertEqual(body['taxes']['month_sales_br_after'], 15000)  # venda de 5 x R$ 30 neste mês
+        with app.connect() as c:
+            self.assertEqual(c.serialize(), before)
+        status, body = self.post(port, {'mode': 'especulacao'})
+        self.assertEqual(status, 400)
+        self.assertIn('Modo desconhecido', body['error'])
+        status, _ = self.post(port, {'mode': 'aporte', 'amount': 1000}, csrf='errado')
+        self.assertEqual(status, 403)
+
+    def test_month_gains_derived_from_real_trades(self):
+        aid = self.asset('ABCD3')
+        self.complete(aid)
+        first = app.today().replace(day=1)
+        self.trade(aid, qty=20, price=20, dt=(first - timedelta(days=40)).isoformat())
+        self.trade(aid, 'sell', qty=5, price=30, fees=1, dt=first.isoformat())
+        app.mutate('/api/settings', {'allocation_targets': {k: 100 if k == 'national' else 0
+                                                            for k in portfolio_strategy.CLASSES}})
+        s, warnings = adapter._snapshot(app, adapter._inputs(app, {'amount': 100}))
+        self.assertEqual(s.month_sales_br_cents, 15000)
+        self.assertEqual(s.month_gains_br_cents, 4900)  # 5 x (30 − 20) − 1
+        self.assertFalse(any('ganho' in w.lower() for w in warnings))
+
+
+if __name__ == '__main__':
+    unittest.main()

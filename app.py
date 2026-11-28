@@ -2056,6 +2056,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/signals/analyze':return self.respond(market_signals.start(__import__(__name__),d))
             if path == '/api/allocation/plan':return self.respond(portfolio_strategy.plan(__import__(__name__),d))
             if path == '/api/allocation/recommend':return self.respond(long_term.recommend(__import__(__name__),d))
+            if path == '/api/allocation/rebalance-search':
+                from aporte_brasil.portfolio.rebalance import adapter
+                return self.respond(adapter.run(__import__(__name__),d))
             if path == '/api/allocation/context':return self.respond(contrarian.refresh(__import__(__name__),d))
             if path == '/api/history/fetch':return self.respond(history_cache.fetch(__import__(__name__),d))
             if path == '/api/b3/commit':

@@ -1,0 +1,395 @@
+"""Adaptador: estado local do app -> Snapshot do simulador, e o relatório do endpoint (R3, R27).
+
+Somente leitura do que já está salvo neste computador: não grava, não consulta a rede e não
+dispara downloads. Preços já vêm em reais (a cotação de ativos do exterior é a convertida pelo
+app, R10). Os avisos dos valores de reserva (R27) entram nos avisos do relatório.
+"""
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+import math
+import statistics
+
+from aporte_brasil.portfolio import holdings, investment_exposure, investment_risk, long_term
+from . import config, modes, portfolio, report, search
+from .model import Asset, Position, Route, Snapshot
+
+KEYS = {'mode', 'amount', 'asset_id', 'quantity', 'keep_cash', 'allow_reallocation', 'profile', 'overrides',
+        'region_targets', 'rf_reference_real', 'default_platform', 'month_sales_br', 'month_gains_br',
+        'carry_losses', 'foreign_year_net'}
+PLATFORMS = ('inter', 'xp')
+CARRY_KEYS = ('br_common', 'fii', 'foreign')
+DEFAULT_RF_REAL = 6.0
+CASH_TICKER = 'TESOURO-SELIC'
+STALE_DAYS = 9999  # sem cotação: bloqueia a compra, mantém o valor pelo custo
+_PRODUCTS = {'stock': 'Ação B3', 'fii': 'FII', 'etf': 'ETF · renda variável', 'bdr': 'BDR',
+             'foreign': 'Ação estrangeira', 'global_stock': 'Ação estrangeira',
+             'global_etf': 'ETF · renda variável', 'crypto': 'Cripto'}
+_ROUTES = {'stock': 'b3', 'fii': 'b3', 'etf': 'b3', 'bdr': 'bdr', 'foreign': 'direct',
+           'global_stock': 'direct', 'global_etf': 'direct', 'crypto': 'offer'}
+# Falha nestes critérios do estudo = critério crítico (dívida/solvência ou governança).
+_CRITICAL_TOKENS = ('debt', 'leverage', 'interest_coverage', 'solvency', 'basel', 'current_ratio')
+_Q8 = Decimal('0.00000001')
+
+
+# ---- entrada -------------------------------------------------------------------
+
+def _numeric(v):
+    return type(v) in (int, float) and math.isfinite(v)
+
+
+def _cents(reais) -> int:
+    return int((Decimal(str(reais)) * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+def _money(app, data, key, label, low=0.0, default=None):
+    v = data.get(key)
+    if v is None:
+        v = default
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        raise ValueError(f'{label} inválido.')
+    return app.number(v, True, low, 1e12)
+
+
+def _region_targets(value):
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or not value or set(value) - set(portfolio.REGIONS):
+        raise ValueError('Metas regionais inválidas: use US, GLOBAL e EM.')
+    if any(not _numeric(v) or not 0 <= v <= 100 for v in value.values()):
+        raise ValueError('Metas regionais precisam ser percentuais de 0 a 100.')
+    if abs(sum(value.values()) - 100) > 1e-6:
+        raise ValueError('A soma das metas regionais deve ser 100%.')
+    return {k: float(v) for k, v in value.items()}
+
+
+def _inputs(app, data) -> dict:
+    """Valida o pedido e devolve as entradas normalizadas (dinheiro em centavos)."""
+    if not isinstance(data, dict) or set(data) - KEYS:
+        raise ValueError('Opções da simulação de rebalanceamento inválidas.')
+    mode = data.get('mode', 'aporte')
+    if mode not in modes.MODES:
+        raise ValueError(f'Modo desconhecido: {mode}. Use aporte, realocacao, venda_dirigida ou resgate.')
+    amount_cents = _cents(_money(app, data, 'amount', 'Valor', default=0))
+    asset_id = data.get('asset_id')
+    if asset_id is not None and type(asset_id) is not int:
+        raise ValueError('Ativo inválido: use o número do ativo.')
+    quantity = data.get('quantity')
+    if quantity is not None:
+        if isinstance(quantity, bool):
+            raise ValueError('Quantidade inválida.')
+        quantity = Decimal(str(app.number(quantity, True, 0, 1e12)))
+        if quantity <= 0:
+            raise ValueError('Quantidade deve ser maior que zero.')
+    flags = {}
+    for key, label in (('keep_cash', 'manter o caixa'), ('allow_reallocation', 'permitir realocação')):
+        flags[key] = data.get(key, False)
+        if type(flags[key]) is not bool:
+            raise ValueError(f'Confirme explicitamente a opção de {label}.')
+    profile = data.get('profile', 'padrao')
+    if profile not in config.PROFILES:
+        raise ValueError(f'Perfil desconhecido: {profile}.')
+    overrides = data.get('overrides', {})
+    if not isinstance(overrides, dict):
+        raise ValueError('Parâmetros da simulação inválidos.')
+    rf = data.get('rf_reference_real')
+    if rf is not None and (not _numeric(rf) or not -50 <= rf <= 50):
+        raise ValueError('RF de referência inválida: informe a taxa real em % a.a.')
+    platform = data.get('default_platform', 'inter')
+    if platform not in PLATFORMS:
+        raise ValueError('Plataforma do exterior inválida: use inter ou xp.')
+    carry = data.get('carry_losses', {})
+    if not isinstance(carry, dict) or set(carry) - set(CARRY_KEYS):
+        raise ValueError('Prejuízos a compensar inválidos: use br_common, fii ou foreign.')
+    modes._validate(mode, amount_cents, asset_id, quantity)
+    sales, gains = _money(app, data, 'month_sales_br', 'Vendas do mês'), \
+        _money(app, data, 'month_gains_br', 'Ganho do mês', low=-1e12)
+    foreign = _money(app, data, 'foreign_year_net', 'Resultado anual no exterior', low=-1e12, default=0)
+    return dict(mode=mode, amount_cents=amount_cents, asset_id=asset_id, quantity=quantity, profile=profile,
+                overrides=overrides, region_targets=_region_targets(data.get('region_targets')),
+                rf_reference_real=None if rf is None else float(rf), default_platform=platform,
+                month_sales_br_cents=None if sales is None else _cents(sales),
+                month_gains_br_cents=None if gains is None else _cents(gains),
+                carry_losses_cents={k: _cents(_money(app, carry, k, 'Prejuízo a compensar', default=0)) for k in carry},
+                foreign_year_net_cents=_cents(foreign), **flags)
+
+
+def _config(inp) -> config.Config:
+    overrides = dict(inp['overrides'])
+    if not inp['region_targets']:
+        overrides['lambda_region'] = 0  # sem metas regionais não há desvio a medir
+    return config.load(inp['profile'], overrides)
+
+
+def options(app, data) -> tuple[config.Config, dict]:
+    """Config do perfil + argumentos de search.run (e o perfil) a partir do pedido."""
+    inp = _inputs(app, data)
+    return _config(inp), {k: inp[k] for k in ('mode', 'amount_cents', 'asset_id', 'quantity', 'keep_cash',
+                                               'allow_reallocation', 'profile')}
+
+
+# ---- leitura do estado ------------------------------------------------------------
+
+def _macro(macros, key):
+    v = (macros.get(key) or {}).get('value')
+    return float(v) if _numeric(v) else None
+
+
+def _rf_reference(inp, macros, warnings) -> float:
+    if inp['rf_reference_real'] is not None:
+        return inp['rf_reference_real']
+    selic, ipca = _macro(macros, 'selic'), _macro(macros, 'ipca')
+    if selic is not None and ipca is not None:
+        return round(selic - ipca, 4)
+    warnings.append(f'Selic ou IPCA ausente: RF de referência de {DEFAULT_RF_REAL:.1f}% real ao ano.')
+    return DEFAULT_RF_REAL
+
+
+def _usd(app, macros, warnings):
+    row = macros.get('usd') or {}
+    v = row.get('value')
+    if not _numeric(v) or v <= 0:
+        return None
+    if not 0 <= app.age(row.get('asof')) <= 7:
+        warnings.append('Câmbio com mais de 7 dias: compras diretas no exterior ficam bloqueadas.')
+        return None
+    return Decimal(str(v))
+
+
+def _platform(name, default, ticker, warnings):
+    text = (name or '').lower()
+    if 'inter' in text:
+        return 'inter'
+    if 'xp' in text:
+        return 'xp'
+    warnings.append(f'{ticker}: instituição "{name}" sem plataforma conhecida; usando {default}.')
+    return default
+
+
+def _quantity(q) -> Decimal:
+    return Decimal(str(q)).quantize(_Q8, rounding=ROUND_HALF_UP).normalize()
+
+
+def _positions(a, route_key, default_platform, warnings):
+    pools = [p for p in a.get('position', {}).get('institutions', []) if (p.get('quantity') or 0) > 0]
+    groups: dict = {}
+    for p in pools:
+        plat = _platform(p.get('institution'), default_platform, a['ticker'], warnings) if route_key == 'direct' else None
+        g = groups.setdefault(plat, {'quantity': 0.0, 'cost': 0.0, 'banks': set()})
+        g['quantity'] += p['quantity']
+        g['cost'] += p.get('cost') or 0.0
+        g['banks'].add(p.get('institution') or 'Não informada')
+    out = []
+    for plat, g in groups.items():
+        buys = [t['date'][:10] for t in a.get('trades', [])
+                if t.get('side') == 'buy' and (t.get('institution') or 'Não informada') in g['banks']]
+        out.append(Position(route_key, plat, _quantity(g['quantity']),
+                            _cents(g['cost'] / g['quantity']), date.fromisoformat(max(buys)) if buys else None))
+    return out
+
+
+def _quote(app, a, positions, warnings):
+    quote = a.get('snapshots', {}).get('quote', {})
+    price = quote.get('data', {}).get('price')
+    if _numeric(price) and price > 0:
+        days = app.age(quote.get('asof'))
+        return max(1, _cents(price)), days if days >= 0 else STALE_DAYS
+    if positions:
+        warnings.append(f"{a['ticker']}: cotação ausente; valor pelo custo e compra bloqueada.")
+        return positions[0].avg_cost_cents, STALE_DAYS
+    return 0, STALE_DAYS
+
+
+def _volatility(app, a):
+    """Desvio-padrão anualizado (raiz de 252) dos log-retornos, em %, só com o histórico já salvo."""
+    points = investment_risk.history(app, a)
+    closes = [points[k] for k in sorted(points)]
+    if not closes:
+        raw = a.get('snapshots', {}).get('history', {}).get('data', {}).get('prices', [])
+        closes = [p['close'] for p in sorted(raw, key=lambda p: str(p.get('date')))
+                  if _numeric(p.get('close')) and p['close'] > 0]
+    closes = closes[-253:]
+    rets = [math.log(y / x) for x, y in zip(closes, closes[1:])]
+    if len(rets) < 30:
+        return None
+    return round(statistics.stdev(rets) * math.sqrt(252) * 100, 4)
+
+
+def _critical(a) -> bool:
+    research = a.get('fii_research' if a.get('asset_type') == 'fii' else 'company_research', {})
+    for g in research.get('study', {}).get('groups', []):
+        for c in g.get('checks', []):
+            if c.get('status') == 'fail' and (g.get('key') == 'governance'
+                                              or any(t in str(c.get('key', '')) for t in _CRITICAL_TOKENS)):
+                return True
+    return False
+
+
+def _sector(a, typ, meta) -> str:
+    """Grupo de setor do long_term, com nomes que a faixa de risco (R13) reconhece."""
+    key = long_term.sector(a)
+    if typ == 'fii' and key == 'fii:credito imobiliario':
+        return 'fii:papel e recebiveis'
+    if typ in ('etf', 'global_etf') and meta.get('focus') == 'sector':
+        return key + ' · setorial'
+    return key
+
+
+def _market_asset(app, a, state, opts, classes, inp, warnings) -> Asset:
+    typ = a.get('asset_type', 'stock')
+    route_key = _ROUTES.get(typ, 'b3')
+    row = long_term.candidate(app, a, state, opts, {}, None)
+    positions = _positions(a, route_key, inp['default_platform'], warnings)
+    price, days = _quote(app, a, positions, warnings)
+    if route_key == 'direct':
+        plats = list(dict.fromkeys([inp['default_platform'], *(p.platform for p in positions)]))
+        routes = tuple(Route('direct', p, price, True, days) for p in plats)
+    else:
+        routes = (Route(route_key, None, price, route_key == 'offer', days),)
+    cls = classes.get('asset:' + str(a['id']), 'other')
+    meta = a.get('exposure') or investment_exposure.metadata(a, {})
+    region = 'BR'
+    if cls == 'international':
+        region = meta.get('scope') or 'UNKNOWN'
+        if region not in portfolio.REGIONS and region != 'UNKNOWN':
+            warnings.append(f"{a['ticker']}: região {region} fora das metas regionais (US, GLOBAL, EM).")
+    price_row, ai = row['price'], row['ai']
+    discount = price_row.get('discount') if price_row['reading'].get('score') is not None else None
+    return Asset(
+        id=a['id'], ticker=a['ticker'], issuer=long_term.issuer(a), asset_class=cls, region=region,
+        sector=_sector(a, typ, meta), product=_PRODUCTS.get(typ, 'Ação B3'), routes=routes,
+        positions=tuple(positions), quality=row['quality'],
+        discount=round(discount, 4) if _numeric(discount) else None, critical_fail=_critical(a),
+        bayes_pp=(ai['score'] - 50) / 50 if ai.get('applied') else None, scenario_pp={},
+        volatility=_volatility(app, a), fixed_rate_real=None, is_cash=False)
+
+
+def _fixed_rate(f, macros):
+    """Taxa real líquida (IR e taxa de administração) do título salvo, ou None se não der para estimar."""
+    idx = f.get('indexer') or 'Manual'
+    if not holdings.rate_known({**f, 'indexer': idx}):
+        return None
+    rate = f.get('rate') or 0.0
+    ipca, selic, cdi = (_macro(macros, k) for k in ('ipca', 'selic', 'cdi'))
+    if ipca is None:
+        return None
+    if idx == 'IPCA+':
+        annual = (1 + ipca / 100) * (1 + rate / 100) - 1
+    elif idx == 'Prefixado':
+        annual = rate / 100
+    elif idx == 'Selic' and selic is not None:
+        annual = (1 + selic / 100) * (1 + rate / 100) - 1
+    elif idx == 'CDI' and cdi is not None:
+        annual = (1 + ((1 + cdi / 100) ** (1 / 252) - 1) * rate / 100) ** 252 - 1
+    else:
+        return None
+    annual = (1 + annual) / (1 + (f.get('fee') or 0) / 100) - 1
+    net = annual * (1 - (f.get('tax') or 0) / 100) if annual > 0 else annual
+    return round(((1 + net) / (1 + ipca / 100) - 1) * 100, 4)
+
+
+def _fixed_asset(f, classes, macros, rf_ref, used, warnings) -> Asset:
+    name = f.get('name') or f"Renda fixa {f['id']}"
+    ticker = name if name not in used else f"{name} #{f['id']}"
+    used.add(ticker)
+    typ = f.get('type') or 'Outro'
+    tesouro = typ == 'Tesouro'
+    selic = tesouro and (f.get('indexer') == 'Selic' or 'selic' in name.lower())
+    route_key = 'treasury' if tesouro else 'offer'
+    rate = _fixed_rate(f, macros)
+    if rate is None:
+        warnings.append(f'{ticker}: taxa real indisponível; usando a RF de referência ({rf_ref:.2f}% real).')
+        rate = rf_ref
+    balance = f.get('balance') or 0
+    positions = (Position(route_key, None, _quantity(balance), 100, None),) if balance > 0 else ()
+    return Asset(
+        id=-f['id'], ticker=ticker, issuer=f.get('issuer') or f.get('institution') or name,
+        asset_class=classes.get('fixed:' + str(f['id']), 'rf'), region='BR', sector=typ, product=typ,
+        routes=(Route(route_key, None, 100, True, 0),), positions=positions, quality=None, discount=None,
+        critical_fail=False, bayes_pp=None, scenario_pp={}, volatility=None, fixed_rate_real=rate, is_cash=selic)
+
+
+def _cash_asset(rf_ref) -> Asset:
+    return Asset(id=0, ticker=CASH_TICKER, issuer='Tesouro Nacional', asset_class='rf', region='BR',
+                 sector='Tesouro', product='Tesouro', routes=(Route('treasury', None, 100, True, 0),),
+                 positions=(), quality=None, discount=None, critical_fail=False, bayes_pp=None, scenario_pp={},
+                 volatility=None, fixed_rate_real=rf_ref, is_cash=True)
+
+
+def _month_br(app, state, today, inp, warnings) -> tuple[int, int]:
+    """Vendas e ganho líquido das ações B3 vendidas neste mês, pelos lançamentos salvos."""
+    start, end = today.replace(day=1).isoformat(), today.isoformat()
+    sales = gains = 0
+    missing = []
+    position = getattr(app, 'position', None)
+    for a in state['assets']:
+        if a.get('asset_type') != 'stock':
+            continue
+        trades = a.get('trades', [])
+        sold = [t for t in trades if t.get('side') == 'sell' and start <= t['date'][:10] <= end]
+        if not sold:
+            continue
+        sales += sum(_cents(t['quantity'] * t['price']) for t in sold)
+        if not callable(position):
+            missing.append(a['ticker'])
+            continue
+        ledger = [t for t in trades + a.get('corporate_events', []) if t['date'][:10] <= end]
+        earlier = [t for t in ledger if t['date'][:10] < start]
+        gains += _cents(position(ledger)['realized'] - position(earlier)['realized'])
+    if inp['month_sales_br_cents'] is not None:
+        sales = inp['month_sales_br_cents']
+    if inp['month_gains_br_cents'] is not None:
+        gains = inp['month_gains_br_cents']
+    elif missing:
+        warnings.append('Ganho das vendas de ações deste mês não calculado (' + ', '.join(missing)
+                        + '); considerado zero. Informe month_gains_br para corrigir.')
+    return sales, gains
+
+
+def _snapshot(app, inp) -> tuple[Snapshot, list]:
+    state = app.state()
+    warnings = ['Cenários da IA ainda não entram nesta simulação: o cenário pessimista não ajusta os retornos.']
+    settings = state['settings']
+    targets = settings.get('allocation_targets')
+    if not targets:
+        raise ValueError('Salve suas metas por classe antes de simular o rebalanceamento.')
+    today = app.today()
+    macros = state.get('macro') or {}
+    rf_ref = _rf_reference(inp, macros, warnings)
+    usd = _usd(app, macros, warnings)
+    classes = {it['key']: it['class'] for it in state['allocation']['items']}
+    opts = long_term.options(app, {'amount': 1, 'mode': 'context', 'allocation_style': 'balanced',
+                                   'min_coverage': 50})
+    assets = [_market_asset(app, a, state, opts, classes, inp, warnings) for a in state['assets']]
+    used = {a.ticker for a in assets}
+    assets += [_fixed_asset(f, classes, macros, rf_ref, used, warnings) for f in state.get('fixed', [])]
+    if not any(a.is_cash for a in assets):
+        assets.append(_cash_asset(rf_ref))
+    sales, gains = _month_br(app, state, today, inp, warnings)
+    snapshot = Snapshot(
+        today=today, assets=tuple(assets), usd_brl=usd, rf_reference_real=rf_ref,
+        class_targets={k: float(v) for k, v in targets.items()}, region_targets=dict(inp['region_targets']),
+        scenario_probs={'base': 1.0}, asset_limit_pct=float(settings['asset_limit']),
+        sector_limit_pct=float(settings['sector_limit']), month_sales_br_cents=sales, month_gains_br_cents=gains,
+        carry_losses_cents=dict(inp['carry_losses_cents']), foreign_year_net_cents=inp['foreign_year_net_cents'])
+    return snapshot, list(dict.fromkeys(warnings))
+
+
+def snapshot_from_app(app, data) -> Snapshot:
+    return _snapshot(app, _inputs(app, data))[0]
+
+
+def run(app, data) -> dict:
+    """Relatório da simulação (report.build) para o endpoint local."""
+    inp = _inputs(app, data)
+    cfg = _config(inp)
+    snapshot, warnings = _snapshot(app, inp)
+    if inp['asset_id'] is not None and all(a.id != inp['asset_id'] for a in snapshot.assets):
+        raise ValueError(f"Ativo {inp['asset_id']} não encontrado na carteira.")
+    result = search.run(snapshot, cfg, inp['mode'], amount_cents=inp['amount_cents'], asset_id=inp['asset_id'],
+                        quantity=inp['quantity'], keep_cash=inp['keep_cash'],
+                        allow_reallocation=inp['allow_reallocation'])
+    result = {**result, 'warnings': [*warnings, *result.get('warnings', [])]}
+    inputs = {k: inp[k] for k in ('amount_cents', 'asset_id', 'quantity', 'keep_cash', 'allow_reallocation')}
+    return report.build(snapshot, cfg, result, inp['mode'], inp['profile'], inputs)
