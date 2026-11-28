@@ -1,4 +1,5 @@
 """Relatorio JSON da simulacao e resumo para o terminal. Dinheiro em centavos (R25)."""
+import copy
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -85,9 +86,20 @@ def _steps(before, final, cfg: Config) -> list:
             'platform': op.platform, 'quantity': op.quantity, 'gross': op.gross_cents,
             'cost': op.cost_cents, 'tax': op.tax_cents, 'gain_net': now['total'] - prev_score['total'],
             'return_steps': returns.expected(asset, final.snapshot, cfg),
-            'terms_delta': delta, 'reason': dict(op.reason), 'steps': 1})
+            'terms_delta': delta, 'reason': copy.deepcopy(op.reason), 'steps': 1})
         prev, prev_score = nxt, now
     return rows
+
+
+def _merge_tax_reason(into: dict, other: dict) -> None:
+    """Soma a explicacao de IR de um passo de venda na do grupo; compra_em segue a do 1o passo."""
+    a, b = into.get('imposto'), other.get('imposto')
+    if a is None or b is None:
+        return
+    for f in ('gain_cents', 'taxable_cents', 'carry_used_cents'):
+        a[f] = a.get(f, 0) + b.get(f, 0)
+    a['exempt'] = a.get('exempt', False) and b.get('exempt', False)
+    a['crossed_exemption'] = a.get('crossed_exemption', False) or b.get('crossed_exemption', False)
 
 
 def _operations(before, final, cfg: Config) -> list:
@@ -107,6 +119,8 @@ def _operations(before, final, cfg: Config) -> list:
             g[f] += row[f]
         for t, v in row['terms_delta'].items():
             g['terms_delta'][t] += v
+        if g['side'] == 'sell':
+            _merge_tax_reason(g['reason'], row['reason'])
     out = []
     for g in groups.values():
         annual = g['terms_delta']['ExpectedReturn'] / cfg.horizon_years
@@ -150,7 +164,13 @@ def _cash(final, ops_raw_parked: int, mode: str, inputs: dict) -> dict:
         return {'amount': left, 'requested': inputs.get('amount_cents'), 'reason': 'resgate'}
     if mode == 'aporte':
         amount = left + ops_raw_parked  # sobra + o que foi estacionado no ativo de caixa
-        return {'amount': amount, 'requested': None, 'reason': NO_OPPORTUNITY if amount > 0 else None}
+        if amount <= 0:
+            reason = None
+        elif ops_raw_parked == 0 and left < 100:  # menos de R$ 1 que nem o caixa aceita
+            reason = 'sobra de arredondamento'
+        else:
+            reason = NO_OPPORTUNITY
+        return {'amount': amount, 'requested': None, 'reason': reason}
     if left <= 0:
         reason = None
     elif mode == 'venda_dirigida' and inputs.get('keep_cash'):

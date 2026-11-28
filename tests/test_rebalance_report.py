@@ -92,6 +92,49 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(len(keys), len(set(keys)))
         self.assertTrue(any(o['steps'] > 1 for o in rep['operations']))
 
+    def test_aggregated_buy_row_sums_and_breakeven(self):
+        rep, result, snap, cfg = full('aporte', 500_000)
+        steps = [o for o in result['state'].ops if o.side == 'buy' and o.asset_id == fx.EXT01]
+        row = next(o for o in rep['operations'] if o['ticker'] == 'EXT01')
+        self.assertEqual(row['steps'], len(steps))
+        self.assertEqual(row['gross'], sum(o.gross_cents for o in steps))
+        self.assertEqual(row['cost'], sum(o.cost_cents for o in steps))
+        self.assertEqual(Decimal(row['quantity']), sum(o.quantity for o in steps))
+        order = [o['ticker'] for o in rep['operations']]
+        first = list(dict.fromkeys(portfolio.asset_of(result['state'], o.asset_id).ticker
+                                   for o in result['state'].ops))
+        self.assertEqual(order, first)
+        annual = row['terms_delta']['ExpectedReturn'] / cfg.horizon_years
+        expected = (row['cost'] + row['tax']) / annual if annual > 0 else None
+        self.assertEqual(row['breakeven_h'], expected)
+
+    def test_aggregated_sell_merges_tax_explanation(self):
+        snap = fx.snapshot(month_sales_br_cents=1_950_000)
+        cfg = config.load()
+        before = portfolio.initial(snap, 0)
+        state = portfolio.sell(before, fx.T0013, 'b3', None, Decimal(10), cfg)   # 30.000: ainda isento
+        state = portfolio.sell(state, fx.T0013, 'b3', None, Decimal(40), cfg)    # 120.000: cruza o limite
+        first, second = state.ops
+        self.assertTrue(first.reason['imposto']['exempt'])
+        self.assertTrue(second.reason['imposto']['crossed_exemption'])
+        (row,) = report._operations(before, state, cfg)
+        imp = row['reason']['imposto']
+        self.assertEqual(row['steps'], 2)
+        self.assertEqual(row['tax'], first.tax_cents + second.tax_cents)
+        self.assertGreater(row['tax'], 0)
+        self.assertEqual(imp['gain_cents'], first.reason['imposto']['gain_cents'] + second.reason['imposto']['gain_cents'])
+        self.assertEqual(imp['taxable_cents'], second.reason['imposto']['taxable_cents'])
+        self.assertGreater(imp['taxable_cents'], 0)
+        self.assertFalse(imp['exempt'])
+        self.assertTrue(imp['crossed_exemption'])
+        self.assertEqual(row['reason']['compra_em'], first.reason['compra_em'])
+        self.assertIsNone(row['breakeven_h'])
+
+    def test_aporte_subreal_leftover_is_rounding(self):
+        rep = build_from_fixture(amount=1_000_000)
+        if rep['cash']['amount'] and rep['cash']['amount'] < 100:
+            self.assertEqual(rep['cash']['reason'], 'sobra de arredondamento')
+
     def test_cash_reason_by_mode(self):
         rep = build_from_fixture('resgate', 300_000)
         self.assertEqual(rep['cash']['reason'], 'resgate')
