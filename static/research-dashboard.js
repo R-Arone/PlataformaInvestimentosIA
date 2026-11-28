@@ -47,9 +47,61 @@ function researchMacro(context){const rows=(context?.indicators||[]).filter(i=>i
 }
 longTermMarketPanel=function(context){return researchMarketBefore(context).replace('</h2>','</h2><div class="actions">'+button('research-market-open','Analisar cenário atual','secondary',`data-scope="tracked" ${S.ai.job.running?'disabled':''}`)+'</div>').replace('<button type="button" class="button secondary" data-action="long-term-market-refresh"',researchMacro(context)+'<button type="button" class="button secondary" data-action="long-term-market-refresh"').replaceAll('Atualizar bolsa e dólar','Atualizar indicadores').replaceAll('Consultando bolsa e dólar','Consultando indicadores');};
 
-function researchMarketReport(){const r=S.ai.market_batch;if(!r)return '';
- const claim=(c,sources)=>`<p>${esc(c.text)} ${c.source_ids.map(id=>sources.find(s=>s.id===id)).filter(Boolean).map(s=>`<a href="${esc(s.url)}" target="_blank" rel="noreferrer">[${s.id}]</a>`).join(' ')}</p>`;
- return `<section class="panel research-market-report"><h2>Análise dos setores · ${r.rows.length}/${r.requested.length}</h2><p class="date-source">${localTime(r.created_at)} · ${r.use_ai?'Interpretação com IA solicitada':'Notícias e canais econômicos'} · ${r.research?'Pesquisa ampliada solicitada':'Fontes públicas'}</p>${r.warnings.length?`<details><summary>Pendências gerais (${r.warnings.length})</summary>${r.warnings.map(s=>`<p>${esc(s)}</p>`).join('')}</details>`:''}<div class="research-sector-grid">${r.rows.map(row=>`<details><summary>${esc(row.label)} · ${row.status==='done'?'consultado':'com pendências'}</summary>${row.reading?claim(row.reading.summary,row.sources)+['opportunities','risks','watch'].map(k=>`<h4>${{opportunities:'Oportunidades para estudar',risks:'Riscos',watch:'Acompanhar'}[k]}</h4>${row.reading[k].map(c=>claim(c,row.sources)).join('')}`).join(''):'<p>Sem interpretação generativa nesta consulta.</p>'}${(row.channels||[]).map(c=>`<p><b>${esc(c.label)} · ${dt(c.asof)}:</b> se o movimento continuar, ${esc(c.text)} · <a href="${esc(c.source_url)}" target="_blank" rel="noreferrer">Fonte ↗</a></p>`).join('')}${row.headlines.map(n=>`<p><a href="${esc(n.url)}" target="_blank" rel="noreferrer">${esc(n.title)}</a></p>`).join('')}${row.warnings.map(s=>`<p class="notice warn">${esc(s)}</p>`).join('')}<p class="form-hint">Leitura condicional; não é previsão de retorno ou ordem de compra.</p></details>`).join('')}</div></section>`;
+function researchClaim(claim,sources){
+ return `<p>${esc(claim.text)} ${claim.source_ids.map(id=>sources.find(s=>s.id===id)).filter(Boolean).map(s=>`<a href="${esc(s.url)}" target="_blank" rel="noreferrer" title="${esc(s.title)}">[${s.id}]</a>`).join(' ')}</p>`;
+}
+
+function scenarioCompanies(profile){
+ return S.assets.filter(a=>a.sector_analysis?.profile===profile&&a.company_research?.fundamental_model&&a.company_research.fundamental_model.stress.status!=='na');
+}
+
+function researchMarketReport(){
+ const r=S.ai.market_batch;
+ if(!r)return '';
+ const sectors=r.rows.map(row=>{
+  const reading=row.reading?researchClaim(row.reading.summary,row.sources)+['opportunities','risks','watch'].map(k=>`<h4>${{opportunities:'Oportunidades para estudar',risks:'Riscos',watch:'Acompanhar'}[k]}</h4>${row.reading[k].map(c=>researchClaim(c,row.sources)).join('')}`).join(''):'<p>Sem interpretação generativa nesta consulta.</p>';
+  const scenario=scenarioCompanies(row.profile).length?button('sector-scenario-open','Simular cenário do setor','secondary',`data-profile="${esc(row.profile)}"`):'';
+  return `<details><summary>${esc(row.label)} · ${row.status==='done'?'consultado':'com pendências'}</summary>${reading}${scenario}${(row.channels||[]).map(c=>`<p><b>${esc(c.label)} · ${dt(c.asof)}:</b> se o movimento continuar, ${esc(c.text)} · <a href="${esc(c.source_url)}" target="_blank" rel="noreferrer">Fonte ↗</a></p>`).join('')}${row.headlines.map(n=>`<p><a href="${esc(n.url)}" target="_blank" rel="noreferrer">${esc(n.title)}</a></p>`).join('')}${row.warnings.map(s=>`<p class="notice warn">${esc(s)}</p>`).join('')}<p class="form-hint">Leitura condicional; não é previsão de retorno ou ordem de compra.</p></details>`;
+ });
+ return `<section class="panel research-market-report"><h2>Análise dos setores · ${r.rows.length}/${r.requested.length}</h2><p class="date-source">${localTime(r.created_at)} · ${r.use_ai?'Interpretação com IA solicitada':'Notícias e canais econômicos'} · ${r.research?'Pesquisa ampliada solicitada':'Fontes públicas'}</p>${r.warnings.length?`<details><summary>Pendências gerais (${r.warnings.length})</summary>${r.warnings.map(s=>`<p>${esc(s)}</p>`).join('')}</details>`:''}<div class="research-sector-grid">${sectors.join('')}</div></section>`;
+}
+
+function sectorScenarioResults(report){
+ const rows=report.rows.map(row=>{
+  const pair=(key,format)=>row.results.length?row.results.map(r=>r[key]==null?'—':format(r[key])).join(' → '):'—';
+  const amount=value=>exposureMoney(value,report.currency);
+  const multiple=value=>fundamentalValue(value,'×');
+  const status=row.status==='currency_mismatch'?'Outra moeda':fundamentalLabels[row.status];
+  const sources=row.sources.map((url,i)=>`<a href="${esc(url)}" target="_blank" rel="noreferrer">Balanço ${i+1} ↗</a>`).join(' · ');
+  return `<tr><td><b>${esc(row.ticker)}</b><small>${row.asof?dt(row.asof)+' · '+esc(row.currency):'Sem base contábil comparável'}</small>${sources?`<small>${sources}</small>`:''}</td><td>${pair('revenue',amount)}</td><td>${pair('ebit',amount)}</td><td>${pair('interest_coverage',multiple)}</td><td>${pair('net_debt_ebitda',multiple)}</td><td>${tag(status,fundamentalTone(row.status))}${row.results.length?`<small>Despesas variáveis ${pct(row.variable_cost_share)} · dívida sensível ${pct(row.floating_debt_share)}</small>`:`<small>${esc(row.reason)}</small>`}</td></tr>`;
+ });
+ return `<h3>Base contábil → cenário</h3><p>${esc(report.currency)} · receita ${pct(report.revenue_shock)} · juros da dívida +${fmt(report.rate_shock,2)} p.p.</p>${rows.length?`<div class="table-wrap"><table><thead><tr><th>Empresa</th><th>Receita</th><th>EBIT</th><th>EBIT / juros</th><th>Dívida líquida / EBITDA</th><th>Resultado</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`:'<p class="notice">Nenhuma empresa cadastrada neste setor.</p>'}`;
+}
+
+function openSectorScenario(profile,asset){
+ const report=S.ai.market_batch;
+ const row=report?.rows.find(r=>r.profile===profile);
+ const evidence=row?.scenario?row:report?.sector_scenarios?.[profile];
+ const draft=evidence?.scenario;
+ const companies=scenarioCompanies(profile);
+ const companyCurrencies=companies.map(a=>a.company_research.fundamental_model.stress.base?.currency).filter(Boolean);
+ const proposedCurrency=row?.scenario?.currency;
+ const availableCurrency=companyCurrencies.includes(proposedCurrency)?proposedCurrency:companyCurrencies[0];
+ const currency=asset?.company_research.fundamental_model.stress.base?.currency||availableCurrency||proposedCurrency||'BRL';
+ const currencies=[...new Set([currency,...companyCurrencies,draft?.currency,'BRL','USD'].filter(Boolean))];
+ const startFromDraft=evidence===row&&draft?.currency===currency;
+ const context=row?`<p class="date-source">Pesquisa do setor em ${dt(row.asof||report.created_at)}</p>${row.reading?researchClaim(row.reading.summary,row.sources):row.headlines.slice(0,2).map(n=>`<p><a href="${esc(n.url)}" target="_blank" rel="noreferrer">${esc(n.title)} ↗</a></p>`).join('')}`:'';
+ const hypothesis=draft?`<h3>Hipótese ilustrativa da IA em ${esc(draft.currency)}</h3><p class="date-source">${dt(evidence.asof)}</p>${researchClaim(draft.reason,evidence.sources)}<p>Receita ${pct(draft.revenue_shock)} · juros da dívida +${fmt(draft.rate_shock,2)} p.p.</p>${startFromDraft?'':button('sector-scenario-use-draft','Usar esta hipótese','secondary')}`:'';
+ modal('Simular cenário · '+(row?.label||evidence?.label||asset?.sector_analysis.label||'Setor'),`<form id="sector-scenario-form">${context}${hypothesis}<p>Revise os dois choques. O app calcula os efeitos com o balanço e as premissas de custos e dívida de cada empresa do setor. O teste fica nesta janela.</p><div class="form-grid">${select('currency','Moeda da base contábil',currencies,currency)}${numField('revenue_shock','Variação da receita (%)',startFromDraft?draft.revenue_shock:'','required min="-80" max="0"')}${numField('rate_shock','Aumento da taxa da dívida (p.p.)',startFromDraft?draft.rate_shock:'','required min="0" max="30"')}</div><div class="actions">${button('research-market-open','Pesquisar este setor','secondary',`data-profile="${esc(profile)}" data-scope="selected" ${S.ai.job.running?'disabled':''}`)}</div>${footer('Calcular cenário para o setor')}</form><div id="sector-scenario-results" aria-live="polite"></div>`);
+ if(draft) $('[data-action="sector-scenario-use-draft"]')?.addEventListener('click',()=>{
+  const f=$('#sector-scenario-form');
+  for(const key of ['currency','revenue_shock','rate_shock']) f.elements[key].value=draft[key];
+ });
+ wireForm('#sector-scenario-form',async(d,f)=>{
+  const output=$('#sector-scenario-results');
+  const result=await api('/api/ai/sector-scenario',{profile,currency:d.currency,revenue_shock:Number(d.revenue_shock),rate_shock:Number(d.rate_shock)});
+  if(f.isConnected){output.innerHTML=sectorScenarioResults(result);output.scrollIntoView({block:'nearest'});}
+ });
 }
 
 function researchSectorPlan(p){const rows=p.sector_context||[];if(!rows.length)return '';
@@ -98,6 +150,7 @@ render=function(){researchRenderBefore();if(!S||document.body.classList.contains
 };
 
 document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(!b)return;
+ if(b.dataset.action==='sector-scenario-open')openSectorScenario(b.dataset.profile,assetById(b.dataset.id));
  if(b.dataset.action==='sector-rating-open'){
   const a=assetById(b.dataset.id),r=a.sector_rating,g=a.risk_group,held=S.assets.filter(x=>x.risk_group?.key===g.key&&x.value>0),total=S.assets.reduce((s,x)=>s+x.value,0),value=held.reduce((s,x)=>s+x.value,0);
   modal('Nota estrutural do setor · '+r.label,`<p><b>${fmt(r.score,0)}/100 · ${esc(r.assessment)}</b></p><p>${esc(r.note)}</p><div class="mini-stat"><b>Grupo de concentração: ${esc(g.label)}</b><p>${held.map(x=>esc(x.ticker)).join(' · ')||'Sem posição neste grupo'} · ${money(value)} · ${pct(total?value/total*100:0)} da carteira negociada. Limite: ${pct(S.settings.sector_limit)}.</p></div>${r.dimensions.map(d=>`<div class="mini-stat"><span>${esc(d.label)}</span><b>${d.value}/${d.maximum}</b></div>`).join('')}<ul>${r.risks.map(s=>`<li>${esc(s)}</li>`).join('')}</ul><p>A nota participa com 10% do contrafluxo de ações/FIIs. Sem nota aplicável, o componente é neutro (50); não substitui a avaliação da empresa.</p>${r.references.map(s=>`<p><a href="${esc(s.url)}" target="_blank" rel="noreferrer">${esc(s.title)} ↗</a></p>`).join('')}`);
@@ -109,8 +162,8 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');
   wireForm('#research-batch-form',async(d,f)=>{const assets=d.scope==='visible'?simpleAssets():S.assets.filter(a=>d.scope!=='held'||a.position.quantity>0);if(!assets.length)throw Error('Nenhum ativo nesta seleção.');S.ai.job=await api('/api/issuer/batch',{asset_ids:assets.map(a=>a.id),years:Number(d.years),refresh:f.elements.refresh.checked,use_ai:f.elements.use_ai.checked,all_types:true});$('#modal').close();render();aiPoll();});
  }
  if(b.dataset.action==='research-market-open'){
-  modal('Analisar mercado e setores',`<form id="research-market-form"><p>Consulta indicadores, notícias e canais econômicos em uma rodada. A pesquisa ampliada usa a conexão de busca já configurada e não envia posições nem valores da carteira.</p><div class="form-grid">${select('scope','Alcance',[['selected','Setor selecionado'],['tracked','Todos os setores acompanhados'],['all','Todos os setores do catálogo']],b.dataset.scope||'tracked')}</div><label class="check"><input name="use_ai" type="checkbox">Interpretar cada setor com IA local</label><label class="check"><input name="research" type="checkbox" ${S.ai.settings.search_ready?'':'disabled'}>Incluir pesquisa geral ampliada na internet</label>${S.ai.settings.search_ready?'':'<p class="form-hint">Configure um provedor em Integrações para usar a pesquisa ampliada. Notícias públicas e indicadores continuam disponíveis.</p>'}${footer('Analisar mercado')}</form>`);
-  wireForm('#research-market-form',async(d,f)=>{S.ai.job=await api('/api/ai/market-batch',{scope:d.scope,profile:newsProfile||'general',use_ai:f.elements.use_ai.checked,research:f.elements.research.checked});$('#modal').close();render();aiPoll();});
+  modal('Analisar mercado e setores',`<form id="research-market-form"><p>Consulta indicadores, notícias e canais econômicos em uma rodada. A pesquisa ampliada usa a conexão de busca já configurada e não envia posições nem valores da carteira.</p><div class="form-grid">${select('scope','Alcance',[['selected','Setor selecionado'],['tracked','Todos os setores acompanhados'],['all','Todos os setores do catálogo']],b.dataset.scope||'tracked')}</div><label class="check"><input name="use_ai" type="checkbox" ${b.dataset.profile?'checked':''}>Interpretar cada setor e propor um cenário com IA local</label><label class="check"><input name="research" type="checkbox" ${S.ai.settings.search_ready?'':'disabled'}>Incluir pesquisa geral ampliada na internet</label>${S.ai.settings.search_ready?'':'<p class="form-hint">Configure um provedor em Integrações para usar a pesquisa ampliada. Notícias públicas e indicadores continuam disponíveis.</p>'}${footer('Analisar mercado')}</form>`);
+  wireForm('#research-market-form',async(d,f)=>{S.ai.job=await api('/api/ai/market-batch',{scope:d.scope,profile:b.dataset.profile||newsProfile||'general',use_ai:f.elements.use_ai.checked,research:f.elements.research.checked});$('#modal').close();render();aiPoll();});
  }
 });
 

@@ -251,6 +251,8 @@ Na barra superior, **Bloquear carteira** continua disponível diretamente. **Rei
 
 Carteira e Analisar ativos voltam a mostrar nota de qualidade, preço de referência aplicável e fatores associados. **Analisar todos os ativos** executa uma rodada com avaliação própria de empresas, FIIs e ETFs, mostrando pendências por produto. Em Mercado, **Analisar todos os setores** permite consultar o catálogo inteiro ou apenas os setores acompanhados, com notícias, indicadores e interpretação opcional por IA local com fontes.
 
+Em **Mercado → Análise dos setores** ou na aba **Qualidade e cenários** de uma empresa, abra **Simular cenário do setor**. A IA local pode sugerir uma hipótese adversa com fontes na mesma rodada de pesquisa. Edite a queda de receita e a alta dos juros da dívida ou informe valores próprios. O app compara receita, EBIT, cobertura de juros e alavancagem das empresas do setor com balanços na moeda escolhida. Usa as premissas individuais de custos e dívida sensível a juros e mantém as premissas salvas. A simulação pode ser repetida sem novas consultas à IA ou à internet.
+
 Em Aportar, **Atualizar indicadores** inclui juros brasileiros e americanos, inflação e commodities com data e frequência. **Analisar cenário atual** traz a leitura setorial para revisar o aporte. A pesquisa ampliada usa o provedor de busca escolhido em Integrações e envia apenas a pergunta econômica. O contexto não altera automaticamente os pesos da alocação; a influência numérica dos modelos de preços é mostrada separadamente.
 
 O dossiê da empresa inclui relações com atrasos fixos, comparações descritivas de subida/queda, amostras e intervalos, sem selecionar o atraso mais favorável. Veja [método e limitações](LONGO_PRAZO.md).

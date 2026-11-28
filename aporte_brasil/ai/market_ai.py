@@ -1050,6 +1050,9 @@ def start(app, kind, d):
 
 def action(app, path, d):
     if path == '/api/ai/market-batch':return start(app,'market_batch',d)
+    if path == '/api/ai/sector-scenario':
+        from aporte_brasil.market import market_research
+        return market_research.simulate_sector(app,d)
     if path == '/api/ai/exposure':
         if job_state()['running']:
             raise ValueError('Aguarde a análise antes de alterar exposições.')

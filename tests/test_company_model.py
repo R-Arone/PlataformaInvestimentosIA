@@ -2,6 +2,7 @@
 import copy
 import json
 import unittest
+from unittest.mock import patch
 
 import test_app as baseline
 import test_company_insights as fixtures
@@ -9,6 +10,8 @@ from aporte_brasil.company import company_model as model
 from aporte_brasil.company import company_research as research
 from aporte_brasil.company import company_history as history
 from aporte_brasil.company import stock_fundamentals
+from aporte_brasil.ai import market_ai
+from aporte_brasil.market import market_research
 
 app = baseline.app
 
@@ -76,6 +79,59 @@ class CompanyModelTests(unittest.TestCase):
         self.assertAlmostEqual(shocked['interest_coverage'],39/23)
         self.assertAlmostEqual(shocked['net_debt_ebitda'],100/69)
         self.assertEqual(m['stress']['status'],'within_scenario')
+
+    def test_one_researched_scenario_replays_across_issuers_without_new_calls_or_writes(self):
+        first = self.company()
+        second = self.asset('EFGH3', sector='Energia elétrica')
+        history.save(app,self.selected(second),'issuer_statements',{**self.statements(),'symbol':'EFGH3.SA'},'Fixture')
+        self.configure(second,variable_cost_share=0,floating_debt_share=100)
+        missing = self.asset('IJKL3', sector='Energia elétrica')
+        self.asset('BANK3', sector='Bancos')
+        profile = self.selected(first)['sector_analysis']['profile']
+        before = {a['id']:copy.deepcopy(a['snapshots']) for a in app.state()['assets']}
+        claim = dict(text='Hipótese ilustrativa de menor demanda e custo de crédito mais alto.',source_ids=[1])
+        draft = dict(currency='BRL',revenue_shock=-10,rate_shock=2,reason=claim)
+        reading = dict(summary=claim,opportunities=[],risks=[],watch=[],scenario=draft)
+        web_page = dict(title='Pesquisa setorial',url='https://example.org/electricity',content='Pesquisa sintética.')
+        args = dict(scope='selected',profile=profile,use_ai=True,research=True)
+        with patch.object(market_research.contrarian,'refresh',return_value={'indicators':[],'errors':[]}), \
+             patch.object(market_research.market_brief,'fetch',side_effect=ValueError('RSS indisponível')), \
+             patch.object(market_ai,'research',return_value=([web_page],[])) as search, \
+             patch.object(market_ai,'generate',return_value=(reading,'Modelo de teste')) as generate:
+            market_research.run(app,args)
+            stored, = app.state()['market_research']['rows']
+            self.assertEqual(stored['scenario'],draft)
+            self.assertEqual(stored['sources'][0]['url'],web_page['url'])
+            self.assertIsNotNone(stored['asof'])
+            inputs={key:stored['scenario'][key] for key in ('currency',*market_research.SHOCKS)}
+            result=market_ai.action(app,'/api/ai/sector-scenario',{'profile':profile,**inputs})
+            other_currency=market_ai.action(app,'/api/ai/sector-scenario',{'profile':profile,**inputs,'currency':'USD'})
+        search.assert_called_once()
+        generate.assert_called_once()
+        self.assertNotIn('EFGH3',str(generate.call_args))
+        rows={row['asset_id']:row for row in result['rows']}
+        self.assertEqual(set(rows),{first,second,missing})
+        self.assertAlmostEqual(rows[first]['results'][1]['ebit'],79.5)
+        self.assertEqual(rows[second]['results'][1]['ebit'],20)
+        self.assertEqual(rows[second]['results'][1]['interest'],24)
+        self.assertEqual(rows[missing]['results'],[])
+        self.assertEqual(other_currency['rows'][0]['status'],'currency_mismatch')
+        after={a['id']:a['snapshots'] for a in app.state()['assets']}
+        self.assertEqual(after,before)
+        with patch.object(market_research.contrarian,'refresh',return_value={'indicators':[],'errors':[]}), \
+             patch.object(market_research.market_brief,'fetch',side_effect=ValueError('RSS indisponível')):
+            market_research.run(app,{**args,'profile':'technology','research':False,'use_ai':False})
+        saved=app.state()['market_research']['sector_scenarios'][profile]
+        self.assertEqual(saved['scenario'],draft)
+        self.assertEqual(saved['sources'],[{'id':1,'url':web_page['url'],'title':web_page['title']}])
+
+    def test_market_scenario_rejects_invalid_shocks_and_unreceived_citations(self):
+        inputs=dict(profile='utility',currency='BRL',revenue_shock=-10,rate_shock=2)
+        for update in ({'currency':'NOPE'},{'currency':[]},{'revenue_shock':1},{'rate_shock':True},{'rate_shock':float('nan')}):
+            with self.assertRaises(ValueError):market_research.simulate_sector(app,{**inputs,**update})
+        draft={key:value for key,value in inputs.items() if key!='profile'}
+        with self.assertRaises(ValueError):
+            market_research.scenario_draft(app,{**draft,'reason':{'text':'Hipótese.','source_ids':[2]}},[{'id':1}])
 
     def test_fixed_costs_and_revenue_loss_can_reverse_operating_result(self):
         aid = self.company()

@@ -171,7 +171,10 @@ def operating_stress(app, a, annual, trailing, p):
                     reason='Bancos, seguradoras e outros serviços financeiros usam capital, crédito e solvência do seu perfil. Este simulador de despesas, EBIT e dívida industrial não se aplica.')
     rows = annual if a['asset_type'] == 'stock' else trailing
     candidates = [r for r in rows if 'revenue' in r or 'ebit' in r]
-    base = latest_record(candidates)
+    return stress_from_base(app, a, latest_record(candidates), p)
+
+
+def stress_from_base(app, a, base, p):
     result = dict(status='incomplete', rows=[], base=base, missing=[],
                   note='Receita sofre o choque escolhido; a parcela variável das despesas operacionais sem depreciação acompanha a receita e a parcela fixa permanece. Juros adicionais = dívida × parcela flutuante × choque de taxa. Depreciação (EBITDA menos EBIT) permanece constante quando comparável; sem EBITDA, a simulação usa despesas totais e permanece incompleta. Não projeta câmbio, hedge, impostos, capex, capital de giro ou amortização do principal; não calcula probabilidade de sobrevivência.')
     required = ('revenue', 'ebit', 'debt', 'cash', 'interest_expense', 'ebitda')
