@@ -1,0 +1,279 @@
+'use strict';
+// Painel "Busca de aportes (simulação)". rebalanceHTML(report) e puro (sem DOM) para rodar no node (R4).
+(function () {
+  const DISCLAIMER = 'Simulação local com premissas suas; não é recomendação nem ordem.';
+  const SIDE = { buy: 'Compra', sell: 'Venda' };
+  const MODE_LABEL = { aporte: 'Aporte', realocacao: 'Realocação', venda_dirigida: 'Venda dirigida', resgate: 'Resgate' };
+  const RISK_LABEL = { low: 'Baixo', medium: 'Médio', high: 'Alto', very_high: 'Muito alto', high_plus_very_high: 'Alto + muito alto' };
+  const REGION_LABEL = { US: 'EUA', GLOBAL: 'Global', EM: 'Emergentes' };
+  const ROUTE_LABEL = { b3: 'B3', bdr: 'BDR', direct: 'Exterior direto', treasury: 'Tesouro', offer: 'Oferta RF' };
+  const ROUTES = ['b3', 'bdr', 'direct', 'treasury', 'offer'];
+
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const num = v => (typeof v === 'number' && isFinite(v) ? v : 0);
+  const group = s => s.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  function brl(cents) {
+    const c = Math.round(num(cents)), a = Math.abs(c);
+    return (c < 0 ? '-' : '') + 'R$ ' + group(String(Math.floor(a / 100))) + ',' + String(a % 100).padStart(2, '0');
+  }
+  const pct = (v, d = 1) => num(v).toFixed(d).replace('.', ',') + '%';
+  const pp = v => (num(v) > 0 ? '+' : '') + num(v).toFixed(2).replace('.', ',') + ' p.p.';
+  const years = v => (v === null || v === undefined ? 'não se aplica' : num(v) < 0.1 ? 'menos de 0,1 ano' : num(v).toFixed(1).replace('.', ',') + ' anos');
+  const qty = q => { const n = Number(q); return isFinite(n) ? String(+n.toFixed(6)).replace('.', ',') : String(q ?? ''); };
+  const routeLabel = (r, p) => (ROUTE_LABEL[r] || r || '') + (p ? ' · ' + String(p).toUpperCase() : '');
+  const routeIndex = r => { const i = ROUTES.indexOf(r); return i < 0 ? ROUTES.length : i; };
+  const arr = v => (Array.isArray(v) ? v : []);
+  const clip = (s, n) => (String(s).length > n ? String(s).slice(0, n - 1) + '…' : String(s));
+
+  const svg = (id, w, h, label, body) =>
+    `<svg id="${id}" class="rb-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(label)}" preserveAspectRatio="xMidYMid meet">${body}</svg>`;
+  const empty = (id, label, msg) => svg(id, 720, 90, label, `<text x="360" y="48" text-anchor="middle" class="rb-t-muted">${esc(msg)}</text>`);
+
+  // 1. Antes x depois por classe, regiao e risco, com meta e banda.
+  function chartWeights(r) {
+    const id = 'rb-chart-weights', label = 'Pesos antes e depois por classe, região e risco';
+    const b = r.before || {}, a = r.after || {};
+    const sections = [
+      ['Classes', arr(b.classes), arr(a.classes), x => x.label || x.key, x => [x.target - x.band, x.target + x.band, x.target]],
+      ['Regiões', arr(b.regions), arr(a.regions), x => REGION_LABEL[x.key] || x.key, x => [x.target - x.band, x.target + x.band, x.target]],
+      ['Risco', arr(b.risk), arr(a.risk), x => RISK_LABEL[x.key] || x.key, x => (x.min === null && x.max === null ? null : [x.min ?? 0, x.max ?? 100, null])],
+    ];
+    const X0 = 170, W = 520, ROW = 30, HEAD = 26;
+    let y = 24, body = '';
+    for (const [title, before, after, name, band] of sections) {
+      if (!before.length) continue;
+      body += `<text x="0" y="${y}" class="rb-t-head">${esc(title)}</text>`;
+      y += HEAD - 8;
+      before.forEach((row, i) => {
+        const aft = after[i] || row, bd = band(row), wb = Math.max(0, Math.min(100, num(row.weight))), wa = Math.max(0, Math.min(100, num(aft.weight)));
+        if (bd) {
+          const lo = Math.max(0, bd[0]), hi = Math.min(100, bd[1]);
+          body += `<rect x="${X0 + lo * W / 100}" y="${y - 2}" width="${Math.max(1, (hi - lo) * W / 100)}" height="${ROW - 4}" class="rb-band"><title>Banda ${pct(lo, 0)} a ${pct(hi, 0)}</title></rect>`;
+          if (bd[2] !== null) body += `<line x1="${X0 + bd[2] * W / 100}" x2="${X0 + bd[2] * W / 100}" y1="${y - 4}" y2="${y + ROW - 2}" class="rb-target"><title>Meta ${pct(bd[2])}</title></line>`;
+        }
+        body += `<text x="${X0 - 8}" y="${y + 14}" text-anchor="end" class="rb-t">${esc(clip(name(row), 24))}</text>`;
+        body += `<rect x="${X0}" y="${y}" width="${wb * W / 100}" height="9" class="rb-bar-before"><title>Antes: ${pct(wb)}</title></rect>`;
+        body += `<rect x="${X0}" y="${y + 11}" width="${wa * W / 100}" height="9" class="rb-bar-after"><title>Depois: ${pct(wa)}</title></rect>`;
+        body += `<text x="${X0 + W + 6}" y="${y + 9}" class="rb-t-small">${pct(wb)}</text><text x="${X0 + W + 6}" y="${y + 20}" class="rb-t-small rb-t-strong">${pct(wa)}</text>`;
+        y += ROW;
+      });
+      y += 8;
+    }
+    if (!body) return empty(id, label, 'Sem dados da carteira.');
+    body += `<g transform="translate(${X0},${y + 4})"><rect width="10" height="10" class="rb-bar-before"/><text x="14" y="9" class="rb-t-small">Antes</text><rect x="70" width="10" height="10" class="rb-bar-after"/><text x="84" y="9" class="rb-t-small">Depois</text><rect x="150" width="10" height="10" class="rb-band"/><text x="164" y="9" class="rb-t-small">Banda</text><line x1="226" x2="226" y1="-1" y2="11" class="rb-target"/><text x="232" y="9" class="rb-t-small">Meta</text></g>`;
+    return svg(id, 740, y + 30, label, body);
+  }
+
+  // 2. Fluxo do dinheiro: vendas/aporte -> compras, uma cor por rota de compra.
+  function chartFlow(r) {
+    const id = 'rb-chart-flow', label = 'Fluxo do dinheiro: vendas e aporte para compras';
+    const ops = arr(r.operations), buys = ops.filter(o => o.side === 'buy'), sells = ops.filter(o => o.side === 'sell');
+    if (!buys.length && !sells.length) return empty(id, label, 'Sem fluxo: nenhuma operação.');
+    const fresh = r.mode === 'aporte' ? num(r.inputs && r.inputs.amount_cents) : 0;
+    const src = [...(fresh > 0 ? [{ name: 'Aporte novo', v: fresh }] : []), ...sells.map(o => ({ name: o.ticker, v: num(o.gross) }))];
+    const dst = buys.map(o => ({ name: o.ticker, v: num(o.gross), route: o.route }));
+    const S = src.reduce((t, x) => t + x.v, 0), B = dst.reduce((t, x) => t + x.v, 0), M = Math.max(S, B);
+    if (!M) return empty(id, label, 'Sem fluxo: valores zerados.');
+    const H = Math.max(180, 26 * Math.max(src.length, dst.length)), GAP = 6, L = 150, R = 570, NW = 12;
+    const k = (H - GAP * (Math.max(src.length, dst.length) - 1)) / M;
+    let y = 10, body = '';
+    src.forEach(n => { n.y = y; n.h = Math.max(2, n.v * k); n.off = 0; y += n.h + GAP; });
+    y = 10;
+    dst.forEach(n => { n.y = y; n.h = Math.max(2, n.v * k); n.off = 0; y += n.h + GAP; });
+    const colors = {};
+    src.forEach(s => dst.forEach(d => {
+      const f = s.v * d.v / M * k;
+      if (f <= 0) return;
+      const y1 = s.y + s.off, y2 = d.y + d.off, mid = (L + NW + R) / 2;
+      s.off += f; d.off += f;
+      body += `<path d="M${L + NW},${y1} C${mid},${y1} ${mid},${y2} ${R},${y2} L${R},${y2 + f} C${mid},${y2 + f} ${mid},${y1 + f} ${L + NW},${y1 + f} Z" class="rb-flow rb-f${routeIndex(d.route)}"><title>${esc(s.name)} → ${esc(d.name)}</title></path>`;
+      colors[d.route] = 1;
+    }));
+    src.forEach(n => { body += `<rect x="${L}" y="${n.y}" width="${NW}" height="${n.h}" class="rb-node"/><text x="${L - 6}" y="${n.y + n.h / 2 + 4}" text-anchor="end" class="rb-t">${esc(clip(n.name, 22))}</text><text x="${L - 6}" y="${n.y + n.h / 2 + 17}" text-anchor="end" class="rb-t-small">${esc(brl(n.v))}</text>`; });
+    dst.forEach(n => { body += `<rect x="${R}" y="${n.y}" width="${NW}" height="${n.h}" class="rb-node rb-f${routeIndex(n.route)}"/><text x="${R + NW + 6}" y="${n.y + n.h / 2 + 4}" class="rb-t">${esc(clip(n.name, 22))}</text><text x="${R + NW + 6}" y="${n.y + n.h / 2 + 17}" class="rb-t-small">${esc(brl(n.v))}</text>`; });
+    const lg = Object.keys(colors).sort((a, b) => routeIndex(a) - routeIndex(b));
+    body += lg.map((rt, i) => `<g transform="translate(${L + i * 130},${H + 22})"><rect width="10" height="10" class="rb-f${routeIndex(rt)}"/><text x="14" y="9" class="rb-t-small">${esc(ROUTE_LABEL[rt] || rt)}</text></g>`).join('');
+    return svg(id, 780, H + 44, label, body);
+  }
+
+  // 3. Cascata do retorno esperado (a.a.) por operacao: base + ajustes, menos custos.
+  function chartWaterfall(r) {
+    const id = 'rb-chart-waterfall', label = 'Cascata do retorno esperado por operação';
+    const H = num(r.premises && r.premises.horizon_years) || 5;
+    const all = arr(r.operations).filter(o => o.return_steps && Array.isArray(o.return_steps.steps));
+    if (!all.length) return empty(id, label, 'Sem operações para decompor o retorno esperado.');
+    const ops = [...all].sort((a, b) => num(b.gross) - num(a.gross)).slice(0, 8);
+    const lanes = ops.map(o => {
+      const rs = o.return_steps, g = num(o.gross) || 1;
+      const costPp = (num(o.cost) + num(o.tax)) / g * 100 / H;
+      const segs = [{ n: 'Base', d: num(rs.base), base: true }, ...rs.steps.map(s => ({ n: s.label, d: num(s.pp) })), { n: 'Custos e IR (÷ horizonte)', d: -costPp }];
+      let cur = 0;
+      segs.forEach(s => { s.from = s.base ? 0 : cur; s.to = s.from + s.d; cur = s.to; });
+      return { o, segs, net: cur };
+    });
+    let lo = 0, hi = 1;
+    lanes.forEach(l => l.segs.forEach(s => { lo = Math.min(lo, s.from, s.to); hi = Math.max(hi, s.from, s.to); }));
+    const X0 = 190, W = 500, LANE = 44, sx = v => X0 + (v - lo) / (hi - lo) * W;
+    let body = `<line x1="${sx(0)}" x2="${sx(0)}" y1="4" y2="${ops.length * LANE + 4}" class="rb-axis"/>`;
+    lanes.forEach((l, i) => {
+      const y = 12 + i * LANE;
+      body += `<text x="${X0 - 8}" y="${y + 14}" text-anchor="end" class="rb-t">${esc(SIDE[l.o.side] || l.o.side)} ${esc(clip(l.o.ticker, 14))}</text>`;
+      l.segs.forEach(s => {
+        const x1 = sx(Math.min(s.from, s.to)), x2 = sx(Math.max(s.from, s.to));
+        const cls = s.base ? 'rb-wf-base' : s.d >= 0 ? 'rb-wf-up' : 'rb-wf-down';
+        body += `<rect x="${x1}" y="${y}" width="${Math.max(1.5, x2 - x1)}" height="18" class="${cls}"><title>${esc(s.n)}: ${s.base ? pct(s.d, 2) : pp(s.d)}</title></rect>`;
+      });
+      body += `<text x="${sx(l.net) + 6}" y="${y + 13}" class="rb-t-small rb-t-strong">${esc(pct(l.net, 2))} a.a.</text>`;
+      body += `<text x="${X0}" y="${y + 33}" class="rb-t-small">${esc(l.segs.map(s => s.n + ' ' + (s.base ? pct(s.d, 1) : pp(s.d))).join(' · '))}</text>`;
+    });
+    const note = all.length > ops.length ? `Mostrando as ${ops.length} maiores de ${all.length} operações.` : '';
+    body += `<text x="${X0}" y="${ops.length * LANE + 28}" class="rb-t-small">${esc(note)}</text>`;
+    return svg(id, 780, ops.length * LANE + 40, label, body);
+  }
+
+  // 4. Ranking de candidatos; bloqueados em cinza com o motivo no title.
+  function chartRanking(r) {
+    const id = 'rb-chart-ranking', label = 'Ranking dos ativos considerados';
+    const rows = arr(r.considered);
+    if (!rows.length) return empty(id, label, 'Nenhum ativo foi considerado.');
+    const ok = rows.filter(x => !x.blocked).sort((a, b) => num(b.gain_per_real) - num(a.gain_per_real));
+    const shown = [...ok, ...rows.filter(x => x.blocked)].slice(0, 20);
+    const max = Math.max(1e-9, ...ok.map(x => Math.abs(num(x.gain_per_real)))), X0 = 210, W = 440, ROW = 24;
+    let body = '';
+    shown.forEach((x, i) => {
+      const y = 8 + i * ROW, name = esc(clip(x.ticker, 14) + ' · ' + routeLabel(x.route, x.platform));
+      body += `<text x="${X0 - 8}" y="${y + 13}" text-anchor="end" class="rb-t">${name}</text>`;
+      if (x.blocked) {
+        body += `<rect x="${X0}" y="${y}" width="${W}" height="16" class="rb-blocked"><title>${esc(x.ticker)} bloqueado: ${esc(x.blocked)}</title></rect><text x="${X0 + 6}" y="${y + 12}" class="rb-t-small">${esc(clip(x.blocked, 62))}</text>`;
+      } else {
+        const g = num(x.gain_per_real), w = Math.max(1.5, Math.abs(g) / max * W);
+        body += `<rect x="${X0}" y="${y}" width="${w}" height="16" class="${g >= 0 ? 'rb-bar-after' : 'rb-wf-down'}"><title>${esc(x.ticker)}: ganho por real ${g.toFixed(3).replace('.', ',')}</title></rect><text x="${X0 + w + 6}" y="${y + 12}" class="rb-t-small">${g.toFixed(3).replace('.', ',')}</text>`;
+      }
+    });
+    const extra = rows.length > shown.length ? `Mostrando ${shown.length} de ${rows.length}.` : 'Ganho esperado por real investido; bloqueados em cinza.';
+    body += `<text x="${X0}" y="${shown.length * ROW + 26}" class="rb-t-small">${esc(extra)}</text>`;
+    return svg(id, 720, shown.length * ROW + 40, label, body);
+  }
+
+  // 5. Custos, IR e vendas do mes x isencao.
+  function chartTaxes(r) {
+    const id = 'rb-chart-taxes', label = 'Custos, IR e vendas do mês contra a isenção';
+    const t = r.taxes || {}, costs = arr(r.operations).reduce((s, o) => s + num(o.cost), 0), tax = num(t.total);
+    const sales = num(t.month_sales_br_after), lim = num(t.exemption_limit) || 2000000;
+    const X0 = 190, W = 480, top = Math.max(1, costs, tax), sc = v => Math.max(0, v) / top * W;
+    let body = `<text x="${X0 - 8}" y="26" text-anchor="end" class="rb-t">IR total</text><rect x="${X0}" y="12" width="${Math.max(tax ? 1.5 : 0, sc(tax))}" height="18" class="rb-wf-down"><title>IR: ${esc(brl(tax))}</title></rect><text x="${X0 + sc(tax) + 6}" y="26" class="rb-t-small">${esc(brl(tax))}</text>`;
+    body += `<text x="${X0 - 8}" y="58" text-anchor="end" class="rb-t">Custos (corretagem, IOF, spread)</text><rect x="${X0}" y="44" width="${Math.max(costs ? 1.5 : 0, sc(costs))}" height="18" class="rb-wf-base"><title>Custos: ${esc(brl(costs))}</title></rect><text x="${X0 + sc(costs) + 6}" y="58" class="rb-t-small">${esc(brl(costs))}</text>`;
+    const scale = Math.max(lim, sales) * 1.1, over = sales > lim;
+    body += `<text x="${X0 - 8}" y="100" text-anchor="end" class="rb-t">Vendas B3 do mês × isenção</text><rect x="${X0}" y="86" width="${W}" height="18" class="rb-band"/><rect x="${X0}" y="86" width="${sales / scale * W}" height="18" class="${over ? 'rb-wf-down' : 'rb-bar-after'}"><title>Vendas no mês após a simulação: ${esc(brl(sales))}</title></rect>`;
+    body += `<line x1="${X0 + lim / scale * W}" x2="${X0 + lim / scale * W}" y1="80" y2="110" class="rb-target"><title>Isenção ${esc(brl(lim))}</title></line><text x="${X0}" y="126" class="rb-t-small">${esc(brl(sales))} de ${esc(brl(lim))}${over ? ' · isenção ultrapassada' : ''}</text>`;
+    return svg(id, 720, 140, label, body);
+  }
+
+  function opsTable(r) {
+    const ops = arr(r.operations);
+    if (!ops.length) return '<p class="rb-empty">Nenhuma operação nesta simulação.</p>';
+    const rows = ops.map(o => {
+      const im = o.reason && o.reason.imposto;
+      const why = im ? `<small>${im.exempt ? 'Isento (vendas do mês abaixo do limite)' : 'Ganho ' + esc(brl(im.gain_cents)) + ', tributável ' + esc(brl(im.taxable_cents))}${im.crossed_exemption ? ' · cruza a isenção' : ''}</small>` : '';
+      return `<tr><td><span class="tag ${o.side === 'buy' ? 'good' : 'warn'}">${esc(SIDE[o.side] || o.side)}</span></td><td><b>${esc(o.ticker)}</b>${why}</td><td>${esc(routeLabel(o.route, o.platform))}</td><td>${esc(qty(o.quantity))}</td><td>${esc(brl(o.gross))}</td><td>${esc(brl(o.cost))}</td><td>${esc(brl(o.tax))}</td><td>${esc(brl(o.gain_net))}</td><td>${esc(years(o.breakeven_h))}</td></tr>`;
+    }).join('');
+    return `<div class="table-wrap"><table class="rb-table"><thead><tr><th>Lado</th><th>Ativo</th><th>Rota</th><th>Quantidade</th><th>Valor</th><th>Custo</th><th>IR</th><th>Ganho líquido esperado</th><th>Retorno do custo</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+
+  function swapsBlock(r) {
+    const sw = arr(r.swaps);
+    if (!sw.length) return '';
+    return `<h3 class="rb-sub">Trocas aceitas</h3><ul class="rb-list">${sw.map(s => {
+      const to = [...new Set(arr(s.buys).map(b => b.ticker))].map(esc).join(', ') || 'caixa';
+      return `<li>Vender ${esc(s.sell && s.sell.ticker)} (${esc(brl(s.sell && s.sell.gross))}, IR ${esc(brl(s.sell && s.sell.tax))}) para comprar ${to} · custo total ${esc(brl(s.cost))} · retorno do custo em ${esc(years(s.breakeven_h))}</li>`;
+    }).join('')}</ul>`;
+  }
+
+  function thesisBlock(r) {
+    const t = arr(r.thesis_sales);
+    return `<h3 class="rb-sub">Candidatos a venda por tese</h3>` + (t.length
+      ? `<ul class="rb-list">${t.map(x => `<li><b>${esc(x.ticker)}</b>: ${arr(x.triggers).map(esc).join(', ')} <small>(${esc(x.reason)})</small></li>`).join('')}</ul>`
+      : '<p class="rb-empty">Nenhum ativo da carteira acionou gatilho de tese.</p>');
+  }
+
+  function cashBlock(r) {
+    const c = r.cash || {};
+    const extra = c.requested !== null && c.requested !== undefined ? ` · pedido ${esc(brl(c.requested))}` : '';
+    return `<h3 class="rb-sub">Caixa</h3><p class="rb-cash"><b>${esc(brl(c.amount))}</b>${c.reason ? ' · ' + esc(c.reason) : ''}${extra}</p>`;
+  }
+
+  function summary(r) {
+    const b = r.before || {}, a = r.after || {};
+    return `<div class="rb-cards"><div class="rb-card"><span>Modo</span><b>${esc(MODE_LABEL[r.mode] || r.mode)}</b><small>perfil ${esc(r.profile)}</small></div><div class="rb-card"><span>Retorno esperado</span><b>${esc(pct(b.expected_return_pct, 2))} → ${esc(pct(a.expected_return_pct, 2))}</b><small>ao ano, antes → depois</small></div><div class="rb-card"><span>Patrimônio</span><b>${esc(brl(b.total))} → ${esc(brl(a.total))}</b><small>inclui o caixa</small></div><div class="rb-card"><span>IR e custos</span><b>${esc(brl(num(r.taxes && r.taxes.total) + arr(r.operations).reduce((s, o) => s + num(o.cost), 0)))}</b><small>estimativa</small></div></div>`;
+  }
+
+  function rebalanceHTML(report) {
+    if (!report || typeof report !== 'object' || report.version !== 1) {
+      return '<p class="rb-warn" role="alert">Relatório inválido ou de versão não suportada.</p>';
+    }
+    const r = report, warn = arr(r.warnings);
+    return `<div class="rb-report">${summary(r)}`
+      + (warn.length ? `<div class="rb-warn" role="note"><b>Avisos</b><ul>${warn.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '')
+      + `<h3 class="rb-sub">Pesos antes e depois</h3>${chartWeights(r)}`
+      + `<h3 class="rb-sub">Fluxo do dinheiro</h3>${chartFlow(r)}`
+      + `<h3 class="rb-sub">Retorno esperado por operação</h3>${chartWaterfall(r)}`
+      + `<h3 class="rb-sub">Ranking dos candidatos</h3>${chartRanking(r)}`
+      + `<h3 class="rb-sub">Custos, IR e isenção do mês</h3>${chartTaxes(r)}`
+      + `<h3 class="rb-sub">Operações</h3>${opsTable(r)}${swapsBlock(r)}${thesisBlock(r)}${cashBlock(r)}`
+      + `<p class="rb-disclaimer">${esc(DISCLAIMER)}</p></div>`;
+  }
+
+  // ---- ligacao com a pagina (so no navegador) ------------------------------------------------
+  function wire() {
+    let report = null, open = false, error = '';
+    const w = window, q = s => document.querySelector(s);
+    const options = (list, cur) => list.map(([v, t]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(t)}</option>`).join('');
+
+    function panel() {
+      const assets = (typeof S !== 'undefined' && S && S.assets ? S.assets : []).map(a => [String(a.id), a.ticker]);
+      return `<details class="panel rb-panel" id="rb-panel"${open ? ' open' : ''}><summary><b>Busca de aportes (simulação)</b></summary>
+<p class="form-hint">Procura onde colocar o dinheiro novo (ou trocar posições) pesando retorno esperado, custos, IR e suas metas. Também lê um relatório gerado pelo comando <code>tools/rebalance_sim.py</code>.</p>
+<form id="rb-form"><div class="form-grid">
+<div class="field"><label for="rb-mode">Modo</label><select id="rb-mode" name="mode">${options(Object.entries(MODE_LABEL), 'aporte')}</select></div>
+<div class="field"><label for="rb-amount">Valor (R$)</label><input id="rb-amount" name="amount" type="number" step="0.01" min="0" max="1000000000000" inputmode="decimal"></div>
+<div class="field"><label for="rb-profile">Perfil</label><select id="rb-profile" name="profile">${options([['padrao', 'Padrão'], ['conservador', 'Conservador']], 'padrao')}</select></div>
+<div class="field"><label for="rb-asset">Ativo (venda dirigida)</label><select id="rb-asset" name="asset_id"><option value="">—</option>${options(assets, '')}</select></div>
+<div class="field"><label for="rb-qty">Quantidade (venda dirigida)</label><input id="rb-qty" name="quantity" type="number" step="any" min="0" inputmode="decimal"></div>
+<div class="field"><label class="check"><input type="checkbox" name="keep_cash">Manter o caixa da venda</label><label class="check"><input type="checkbox" name="allow_reallocation">Permitir realocação (vender para comprar)</label></div>
+</div><div class="form-error" role="alert" id="rb-error"${error ? ' style="display:block"' : ''}>${esc(error)}</div>
+<div class="actions"><button class="button" type="submit">Simular</button><button class="button secondary" type="button" id="rb-import">Importar JSON</button><input type="file" id="rb-file" accept="application/json,.json" hidden></div></form>
+<div id="rb-result" aria-live="polite">${report ? rebalanceHTML(report) : ''}</div></details>`;
+    }
+
+    function show(rep) { report = rep; error = ''; const out = q('#rb-result'); if (out) out.innerHTML = rebalanceHTML(rep); const e = q('#rb-error'); if (e) e.style.display = 'none'; }
+    function fail(msg) { error = msg; const e = q('#rb-error'); if (e) { e.textContent = msg; e.style.display = 'block'; } }
+
+    async function submit(f) {
+      const d = Object.fromEntries(new FormData(f)), body = { mode: d.mode, profile: d.profile, keep_cash: !!f.elements.keep_cash.checked, allow_reallocation: !!f.elements.allow_reallocation.checked };
+      if (d.amount !== '') body.amount = Number(d.amount);
+      if (d.asset_id) body.asset_id = Number(d.asset_id);
+      if (d.quantity !== '') body.quantity = Number(d.quantity);
+      const btn = f.querySelector('button[type=submit]');
+      btn.disabled = true;
+      try { show(await api('/api/allocation/rebalance-search', body)); } catch (ex) { fail(ex.message); } finally { btn.disabled = false; }
+    }
+
+    const prevView = w.longTermView;
+    if (typeof prevView === 'function') w.longTermView = function () { return prevView.apply(this, arguments) + panel(); };
+    document.addEventListener('toggle', e => { if (e.target.id === 'rb-panel') open = e.target.open; }, true);
+    document.addEventListener('submit', e => { if (e.target.id === 'rb-form') { e.preventDefault(); submit(e.target); } });
+    document.addEventListener('click', e => { if (e.target.id === 'rb-import') q('#rb-file').click(); });
+    document.addEventListener('change', async e => {
+      if (e.target.id !== 'rb-file' || !e.target.files[0]) return;
+      try {
+        const rep = JSON.parse(await e.target.files[0].text());
+        if (!rep || rep.version !== 1) throw new Error('Arquivo não é um relatório de simulação (versão 1).');
+        show(rep);
+      } catch (ex) { fail(ex instanceof SyntaxError ? 'O arquivo não é um JSON válido.' : ex.message); }
+      e.target.value = '';
+    });
+  }
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = { rebalanceHTML };
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') wire();
+})();
