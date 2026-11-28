@@ -51,7 +51,8 @@ def sale_tax(asset: Asset, position: Position, quantity: Decimal, price_cents: i
       caminho: e reaplicado contra o liquido do mes a cada venda, o que evita uso
       duplo entre vendas sucessivas (o abatimento aparece em carry_used_cents).
     - BDR, ETF RV (br_common) e FII: sem isencao; ganho liquido do carry da
-      categoria (consumido); prejuizo soma |perda| ao carry.
+      categoria (consumido, descontado o que o liquido tributavel de Acao B3 do mes
+      ja abateu); prejuizo soma |perda| ao carry.
     - Estrangeira: tax = pct x max(0, liquido_depois) - pct x max(0, liquido_antes),
       onde liquido = foreign_year_net_cents; o acrescimo tributavel (>= 0) e
       reduzido pelo carry 'foreign' (consumido) e o imposto e limitado a 0 (sem
@@ -96,12 +97,14 @@ def sale_tax(asset: Asset, position: Position, quantity: Decimal, price_cents: i
             net_before = 0 if crossed else gains
             taxable_after = max(0, net_after - available)
             taxable = max(0, taxable_after - max(0, net_before - available))
-            used = min(available, max(0, net_after)) - min(available, max(0, net_before))
+            used = max(0, min(available, max(0, net_after)) - min(available, max(0, net_before)))
         sales += gross
         gains = net_after
     else:
         if gain > 0:
-            used = min(available, gain)
+            # carry ja abatido por vendas de Acao B3 tributaveis do mes nao se reaplica
+            b3_used = min(available, max(0, gains)) if sales > cfg.br_exemption_cents else 0
+            used = min(available - b3_used, gain)
             taxable = gain - used
             set_carry(available - used)
         else:

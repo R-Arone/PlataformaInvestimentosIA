@@ -81,8 +81,20 @@ class SaleTaxTest(unittest.TestCase):
         asset = replace(base, product='Ação B3', positions=(pos,))
         tax2, _, _ = sale_tax(asset, pos, Decimal(10), 15_000, led, config.load())
         self.assertEqual(tax2, 7_500)  # so o ganho novo; carry nao abate de novo
-        self.assertEqual(tax1 + tax2, 67_500)  # 15% x (600.000 - 100.000 de carry)
-    
+        self.assertEqual(tax1 + tax2, 67_500)  # 15% x (550.000 de ganho - 100.000 de carry)
+
+    def test_b3_then_bdr_does_not_reuse_carry(self):
+        tax1, led, w1 = sell('Ação B3', 100, 15_000, 10_000, month_sales=1_900_000,
+                             carry={'br_common': 100_000})
+        base = fx.snapshot().assets[0]
+        pos = Position('b3', None, Decimal(10), 10_000, None)
+        asset = replace(base, product='BDR', positions=(pos,))
+        tax2, new, w2 = sale_tax(asset, pos, Decimal(10), 20_000, led, config.load())
+        self.assertEqual(w1['carry_used_cents'], 100_000)
+        self.assertEqual(w2['carry_used_cents'], 0)
+        self.assertEqual(tax2, 15_000)
+        self.assertLessEqual(w1['carry_used_cents'] + w2['carry_used_cents'], 100_000)
+
     def test_bdr_no_exemption(self):
         tax, new, _ = sell('BDR', 10, 20_000, 10_000)
         self.assertEqual(tax, 15_000)
