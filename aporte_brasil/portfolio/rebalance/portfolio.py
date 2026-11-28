@@ -75,10 +75,18 @@ def value_by(state: SimState, key: str) -> dict:
     return out
 
 
-def weights(state: SimState, key: str) -> dict:
-    """% sobre o valor investido (sem caixa), ou sobre o internacional com regiao conhecida."""
+def invested(state: SimState) -> int:
+    """Valor investido, sem o caixa."""
+    return sum(v for *_x, v in iter_values(state))
+
+
+def weights(state: SimState, key: str, denominator: int | None = None) -> dict:
+    """% sobre o valor investido (sem caixa), ou sobre o internacional com regiao conhecida.
+
+    `denominator` (R22) fixa a base em centavos (ex.: o investido do estado anterior a uma troca).
+    """
     values = value_by(state, key)
-    base = sum(values.values())
+    base = sum(values.values()) if denominator is None else denominator
     return {k: v / base * 100 for k, v in values.items()} if base else {}
 
 

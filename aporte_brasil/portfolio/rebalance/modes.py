@@ -75,7 +75,7 @@ def _trial(state, base: dict, guard_floor: int, position, cfg: Config):
     new_ops = trial.ops[len(state.ops):]
     if len(new_ops) == 1:
         return None, NO_DESTINATION
-    violations = rules.check(state, trial, cfg)
+    violations = rules.check(state, trial, cfg, denominator=portfolio.invested(state))  # R22
     after = objective.score(trial, cfg)
     cost = sum(o.cost_cents + o.tax_cents for o in new_ops)
     net = after['total'] - base['total']
@@ -110,8 +110,9 @@ def _swap_key(s: dict):
 def swap_search(state, cfg: Config, max_iter: int = 50):
     """Troca local. Devolve (estado, trocas aceitas, trocas rejeitadas da 1a iteracao).
 
-    A trava pessimista compara com o estado de entrada (nao so com o anterior), para que
-    trocas sucessivas nao somem mais de pessimistic_limit_pct % do patrimonio de perda.
+    R23: a trava pessimista compara com o estado de entrada da fase (nao so com o anterior),
+    para que trocas sucessivas nao somem mais de pessimistic_limit_pct % do patrimonio de perda.
+    R22: as regras duras da troca medem os pesos sobre o investido do estado antes da troca.
     """
     guard_floor = pessimistic(state, cfg) - round(cfg.pessimistic_limit_pct / 100 * portfolio.total(state))
     swaps, rejected = [], None
@@ -146,7 +147,11 @@ def local_swap(state, cfg: Config, max_iter: int = 50):
 # ---- venda dirigida e resgate ----------------------------------------------------
 
 def _directed_sale(state, cfg: Config, asset_id: int, quantity, amount_cents: int):
-    """Vende do ativo pedido, maior posicao (em valor) primeiro. Ignora MinHolding e a margem 1,5x."""
+    """Vende do ativo pedido, maior posicao (em valor) primeiro. Ignora MinHolding e a margem 1,5x.
+
+    E ordem do usuario: nao ha verificacao de regras sobre a venda; a recompra (em run) e o
+    greedy, passo a passo, com o comportamento normal das regras.
+    """
     asset = portfolio.asset_of(state, asset_id)
     held = sorted(((v, rk, plat) for a, rk, plat, v in portfolio.iter_values(state) if a.id == asset_id),
                   key=lambda x: (-x[0], x[1], x[2] or ''))
@@ -238,6 +243,12 @@ def _validate(mode, amount_cents, asset_id, quantity):
 
 def run(snapshot, cfg: Config, mode: str, amount_cents: int = 0, asset_id: int | None = None,
         quantity: Decimal | None = None, keep_cash: bool = False, allow_reallocation: bool = False) -> dict:
+    """Executa um modo. Devolve state, ranking, swaps, rejected_swaps e warnings.
+
+    R23: 'warnings' (lista) e chave extra, usada pelo resgate quando precisa vender compra
+    recente; valor negativo gera ValueError em qualquer modo; venda_dirigida recompra com o
+    greedy excluindo o emissor vendido (nao recompra o que voce mandou vender).
+    """
     _validate(mode, amount_cents, asset_id, quantity)
     out = {'ranking': [], 'swaps': [], 'rejected_swaps': [], 'warnings': []}
     if mode == 'aporte':

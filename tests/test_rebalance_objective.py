@@ -143,6 +143,21 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(res[0]['rule'], 'IssuerLimit')
         self.assertGreater(res[0]['after'], res[0]['before'])
 
+    def test_fixed_denominator_ignores_swap_leakage(self):   # R22
+        before = portfolio.initial(snap(), 0)
+        base = portfolio.invested(before)
+        sold = portfolio.sell(before, fx.T0023, 'b3', None, Decimal('50'), CFG)
+        swap = buy(sold, fx.ETFBR11, '9')  # R$ 1.000 vendidos, R$ 900 recomprados: vazamento
+        self.assertEqual(rules.check(before, swap, CFG, self.ISSUER)[0]['rule'], 'IssuerLimit')
+        self.assertEqual(rules.check(before, swap, CFG, self.ISSUER, denominator=base), [])
+        self.assertEqual(rules.check(before, swap, CFG, (rules.ClassBand(),), denominator=base), [])
+        worse = buy(sold, fx.T0013, '30')  # recompra no emissor que ja estoura: segue reprovada
+        self.assertEqual(rules.check(before, worse, CFG, self.ISSUER, denominator=base)[0]['rule'],
+                         'IssuerLimit')
+        w = portfolio.weights(swap, 'issuer', base)
+        self.assertAlmostEqual(w['Emissor A'], portfolio.weights(before, 'issuer')['Emissor A'])
+        self.assertLess(sum(w.values()), 100)
+
     def test_issuer_shared_across_routes(self):
         st = portfolio.initial(snap(), 1_000_000)
         before = objective.issuer_weights(st)['Emissor X']

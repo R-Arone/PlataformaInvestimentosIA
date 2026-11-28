@@ -2,15 +2,14 @@ import unittest
 from datetime import date
 from decimal import Decimal
 
-from aporte_brasil.portfolio.rebalance import config, objective, portfolio, search
+from aporte_brasil.portfolio.rebalance import config, objective, portfolio, rules, search
 from aporte_brasil.portfolio.rebalance.model import Position
 from tests import rebalance_fixtures as fx
 
 CFG = config.load()
 OLD = date(2025, 8, 1)
 # Metas iguais aos pesos atuais e limite por emissor acima de T0013 (21,6%): sem violacao previa.
-# Com violacao previa, o vazamento de custo/IR/caixa de qualquer troca sobe o peso do que ja
-# estoura e a regra dura (R17/R21) reprova a troca (ver relatorio do Task 7).
+# O caso com violacao previa (fixture padrao) fica em test_swap_happens_despite_preexisting_violations.
 CLEAN = dict(asset_limit_pct=25.0, class_targets={'rf': 32.0, 'national': 36.0, 'international': 17.0,
                                                    'fii': 15.0, 'crypto': 0.0, 'other': 0.0})
 
@@ -44,6 +43,17 @@ class LocalSwapTests(unittest.TestCase):
         for s in r['swaps']:
             self.assertTrue(s['buys'])
             self.assertNotIn(s['sell']['asset_id'], {b['asset_id'] for b in s['buys']})
+
+    def test_swap_happens_despite_preexisting_violations(self):   # Review Focus 1 + R22
+        s = overvalued(asset_limit_pct=20.0, class_targets=fx.snapshot().class_targets)  # fixture padrao
+        cfg = config.load(overrides={'horizon_years': 10})
+        st = portfolio.initial(s, 0)
+        self.assertGreater(rules.IssuerLimit().violation(st, cfg), 0)  # T0013 acima de 20%
+        self.assertGreater(rules.ClassBand().violation(st, cfg), 0)    # rf fora da banda
+        r = search.run(s, cfg, 'realocacao')
+        self.assertTrue(sells(r, fx.T0023))
+        self.assertTrue(r['swaps'])
+        self.assertNotIn(fx.T0013, {o.asset_id for o in r['state'].ops if o.side == 'buy'})
 
     def test_every_sale_has_destination(self):
         s = snap({'T0013', 'ETFBR11', 'ETFUS11', 'FII01'}, asset_limit_pct=1.0)
