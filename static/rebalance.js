@@ -159,31 +159,35 @@
     if (!rows.length) return empty(id, label, 'Nenhum ativo foi considerado.');
     const ok = rows.filter(x => !x.blocked).sort((a, b) => num(b.gain_per_real) - num(a.gain_per_real));
     const shown = [...ok, ...rows.filter(x => x.blocked)].slice(0, 20);
-    // colunas "Setor" e "Correlação": variação do termo no passo (R$ com sinal), à direita das barras
-    const max = Math.max(1e-9, ...ok.map(x => Math.abs(num(x.gain_per_real)))), X0 = 210, W = 300, ROW = 24, HEAD = 22;
-    const C1 = 790, C2 = 880;
+    // colunas "Setor" (setor do candidato e seu peso atual) e "Correlação" (rho médio com o que você tem),
+    // ambas independentes do tamanho do passo (D7); a variação dos termos em R$ fica no tooltip
+    const max = Math.max(1e-9, ...ok.map(x => Math.abs(num(x.gain_per_real)))), X0 = 200, W = 240, ROW = 24, HEAD = 22;
+    const C1 = 700, C2 = 830, BLK = 370;
     const sgn = c => (num(c) > 0 ? '+' : '') + brl(c);
     const dv = x => (x.diversification && typeof x.diversification === 'object' ? x.diversification : {});
+    const sectorCell = x => (x.sector == null || x.sector === '' ? '—' : clip(x.sector, 16) + ' · ' + pct(x.sector_weight, 0));
+    const rhoCell = x => (typeof x.avg_rho === 'number' && isFinite(x.avg_rho) ? x.avg_rho.toFixed(2).replace('.', ',') : '—');
     let body = `<text x="${C1}" y="14" text-anchor="end" class="rb-t-head">Setor</text><text x="${C2}" y="14" text-anchor="end" class="rb-t-head">Correlação</text>`;
     shown.forEach((x, i) => {
       const y = HEAD + 8 + i * ROW, name = esc(clip(x.ticker, 14) + ' · ' + routeLabel(x.route, x.platform));
-      const d = dv(x), none = !num(d.sector) && !num(d.correlation);
+      const sc = sectorCell(x), rc = rhoCell(x), blank = sc === '—' && rc === '—';
       body += `<text x="${X0 - 8}" y="${y + 13}" text-anchor="end" class="rb-t">${name}</text>`;
       if (x.blocked) {
-        // sem variação (bloqueado antes de avaliar): o motivo ocupa a largura toda, inclusive as colunas
-        const w = none ? C2 - X0 : W, lim = none ? 100 : 46;
+        // sem dado nas colunas: o motivo ocupa a largura toda
+        const w = blank ? C2 - X0 : BLK, lim = blank ? 110 : 64;
         body += `<rect x="${X0}" y="${y}" width="${w}" height="16" class="rb-blocked"><title>${esc(x.ticker)} bloqueado: ${esc(x.blocked)}</title></rect><text x="${X0 + 6}" y="${y + 12}" class="rb-t-small">${esc(clip(x.blocked, lim))}</text>`;
       } else {
         const g = num(x.gain_per_real), w = Math.max(1.5, Math.abs(g) / max * W);
         body += `<rect x="${X0}" y="${y}" width="${w}" height="16" class="${g >= 0 ? 'rb-bar-after' : 'rb-wf-down'}"><title>${esc(x.ticker)}: ganho por real ${g.toFixed(3).replace('.', ',')}</title></rect><text x="${X0 + w + 6}" y="${y + 12}" class="rb-t-small">${g.toFixed(3).replace('.', ',')}</text>`;
       }
-      if (!(x.blocked && none)) {
-        body += `<text x="${C1}" y="${y + 12}" text-anchor="end" class="rb-t-small"><title>Variação do termo de concentração por setor neste passo</title>${esc(sgn(d.sector))}</text><text x="${C2}" y="${y + 12}" text-anchor="end" class="rb-t-small"><title>Variação do termo de correlação neste passo</title>${esc(sgn(d.correlation))}</text>`;
+      if (!(x.blocked && blank)) {
+        const d = dv(x), tip = `Neste passo: termo de setor ${sgn(d.sector)}, termo de correlação ${sgn(d.correlation)}`;
+        body += `<text x="${C1}" y="${y + 12}" text-anchor="end" class="rb-t-small"><title>${esc(tip)}</title>${esc(sc)}</text><text x="${C2}" y="${y + 12}" text-anchor="end" class="rb-t-small"><title>${esc(tip)}</title>${esc(rc)}</text>`;
       }
     });
     const extra = rows.length > shown.length ? `Mostrando ${shown.length} de ${rows.length}.` : 'Ganho esperado por real investido; bloqueados em cinza.';
-    body += `<text x="${X0}" y="${HEAD + shown.length * ROW + 26}" class="rb-t-small">${esc(extra)}</text><text x="${X0}" y="${HEAD + shown.length * ROW + 40}" class="rb-t-small">Setor e Correlação: variação desses termos no passo (R$; negativo = piora).</text>`;
-    return svg(id, 900, HEAD + shown.length * ROW + 54, label, body);
+    body += `<text x="${X0}" y="${HEAD + shown.length * ROW + 26}" class="rb-t-small">${esc(extra)}</text><text x="${X0}" y="${HEAD + shown.length * ROW + 40}" class="rb-t-small">Setor: setor do ativo e quanto ele pesa hoje na carteira (— renda fixa e ETF amplo).</text><text x="${X0}" y="${HEAD + shown.length * ROW + 54}" class="rb-t-small">Correlação: média com seus ativos atuais, só pares com dado (— sem dado; 0 = independente, 1 = andam juntos).</text>`;
+    return svg(id, 840, HEAD + shown.length * ROW + 68, label, body);
   }
 
   // 5. Custos, IR e vendas do mes x isencao.
@@ -238,10 +242,18 @@
     const rho = v => (typeof v === 'number' && isFinite(v) ? v.toFixed(2).replace('.', ',') : 'sem dados');
     const hhi = v => (typeof v === 'number' && isFinite(v) ? v.toFixed(3).replace('.', ',') : 'sem dados');
     const pairs = objs(d.top_pairs), groups = objs(d.clusters), miss = arr(d.missing);
-    const max = num(d.max_assets), items = [
-      `<li>Correlação média entre os ativos: <b>${esc(rho(c.before))} → ${esc(rho(c.after))}</b> <small>(0 = independentes, 1 = andam juntos; quanto menor, mais diversificado)</small></li>`,
+    const kp = c.known_pct && typeof c.known_pct === 'object' ? c.known_pct.after : null;
+    const known = typeof kp === 'number' && isFinite(kp) ? ` · ${esc(Math.round(kp))}% dos pares com dado` : '';
+    const inp = r.inputs && typeof r.inputs === 'object' ? r.inputs : {};
+    const lim = n => (num(n) > 0 ? esc(num(n)) : 'ilimitado');
+    const capLine = r.mode === 'aporte' || (r.mode === 'venda_dirigida' && !inp.keep_cash)
+      ? `<li>Ativos usados: <b>${esc(num(d.assets_bought))} de ${lim(d.max_assets)}</b> <small>(ativos diferentes comprados com o aporte)</small></li>` : '';
+    const swapLine = r.mode === 'realocacao' || (r.mode === 'aporte' && inp.allow_reallocation)
+      ? `<li>Ativos novos nas trocas: <b>${esc(num(d.swap_assets_bought))} de ${lim(d.swap_max_assets)}</b></li>` : '';
+    const items = [
+      `<li>Correlação média entre os ativos: <b>${esc(rho(c.before))} → ${esc(rho(c.after))}</b> <small>(0 = independentes, 1 = andam juntos; quanto menor, mais diversificado${known}; pares sem dado usam o valor padrão)</small></li>`,
       `<li>Concentração por setor (HHI): <b>${esc(hhi(h.before))} → ${esc(hhi(h.after))}</b> <small>(1 = tudo num setor só)</small></li>`,
-      `<li>Ativos usados: <b>${esc(num(d.assets_bought))} de ${max > 0 ? esc(max) : 'ilimitado'}</b> <small>(ativos diferentes comprados com o aporte)</small></li>`,
+      capLine, swapLine,
       pairs.length ? `<li>Pares mais correlacionados: ${pairs.map(p => `<b>${esc(p.a)}</b> e <b>${esc(p.b)}</b> (${esc(rho(p.rho))})`).join('; ')}</li>` : '<li>Pares mais correlacionados: nenhum par com correlação conhecida na carteira.</li>',
       groups.length ? `<li>Grupos muito correlacionados: ${groups.map(g => `<b>${arr(g.tickers).map(esc).join(', ')}</b> ${esc(pct(g.weight))} da carteira (teto ${esc(pct(g.limit, 0))})`).join('; ')}<small>Os grupos se encadeiam: se A~B e B~C, A, B e C ficam no mesmo grupo.</small></li>` : '',
       miss.length ? `<li>Sem dados de correlação (usado o valor padrão): ${miss.map(esc).join(', ')}</li>` : '',

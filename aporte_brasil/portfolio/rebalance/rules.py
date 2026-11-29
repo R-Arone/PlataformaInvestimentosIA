@@ -178,8 +178,9 @@ def block_reason(state, cfg: Config, violations: list, asset=None, gross: int = 
     else:
         rule = CorrelationCluster()
         was, now = rule.breakdown(state, cfg), rule.breakdown(after, cfg, denominator)
+        of = correlation.cluster_ids(after.snapshot, cfg)  # id do ativo -> id do grupo (chave do breakdown)
         groups = [g for g in CorrelationCluster.groups(after, cfg, denominator=denominator)
-                  if now.get(min(g['ids']), 0.0) > was.get(min(g['ids']), 0.0) + EPS]  # os que pioraram
+                  if now.get(of[g['ids'][0]], 0.0) > was.get(of[g['ids'][0]], 0.0) + EPS]  # os que pioraram
     over = [g for g in groups if g['weight'] > g['limit']]
     return cluster_reason(max(over, key=lambda g: g['weight'])) if over else f'Regra: {name}'
 

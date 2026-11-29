@@ -198,21 +198,51 @@ class RenderTests(unittest.TestCase):
         self.assertIn('Correlação média', html)
         self.assertIn('Ativos usados', html)
         self.assertIn('se encadeiam', html)
+        self.assertIn('% dos pares com dado', html)
+        self.assertIn('Ativos usados', html)
+        self.assertNotIn('Ativos novos nas trocas', html)
         ranking = html[html.index('id="rb-chart-ranking"'):]
         ranking = ranking[:ranking.index('</svg>')]
         self.assertIn('>Setor</text>', ranking)
         self.assertIn('>Correlação</text>', ranking)
-        self.assertRegex(ranking, r'-R\$ [0-9.]+,[0-9]{2}</text>')  # delta com sinal
+        self.assertIn('Energia · 29%', ranking)  # setor e peso atual
+        self.assertIn('>0,85</text>', ranking)  # rho medio
+        self.assertRegex(ranking, r'Neste passo: termo de setor [-+]?R\$')  # delta em R$ so no tooltip
+        self.assertNotIn('negativo = piora', ranking)
         d = rep['diversification']
         d['top_pairs'] = [{'a': EVIL, 'b': EVIL, 'rho': 0.9}]
         d['clusters'] = [{'tickers': [EVIL, 'T2'], 'weight': 30.0, 'limit': 25.0}]
         d['missing'] = [EVIL]
         rep['considered'][0]['diversification'] = {'sector': EVIL, 'correlation': EVIL}
+        rep['considered'][0]['sector'] = EVIL
+        rep['considered'][0]['sector_weight'] = 10
+        rep['considered'][0]['avg_rho'] = EVIL
         rep['considered'][1]['blocked'] = 'Regra: CorrelationCluster (grupo ' + EVIL + ': 34% > 25%)'
         evil = self.render(rep)
         self.assertNotIn('<img', evil)
         self.assertIn('&lt;img src=x onerror=1&gt;', evil)
         self.assertIn('30,0%', evil)
+
+    def test_ranking_dashes_for_fixed_income_and_broad_etf(self):
+        html = self.render(build())
+        rk = html[html.index('id="rb-chart-ranking"'):]
+        rk = rk[:rk.index('</svg>')]
+        rep = build()
+        rows = {r['ticker']: r for r in rep['considered']}
+        # RF e ETF amplo sem dado nas colunas: o motivo do bloqueio ocupa a largura toda (sem '—')
+        self.assertIsNone(rows['CDB01']['sector'])
+        self.assertIsNone(rows['ETFBR11']['sector'])
+        rep['considered'] = [rows['ETFBR11'], rows['CDB01']]
+        rk = self.render(rep)
+        rk = rk[rk.index('id="rb-chart-ranking"'):]
+        self.assertIn('>—</text>', rk[:rk.index('</svg>')])  # ETFBR11: setor '—', rho 0,60
+        self.assertIn('>0,60</text>', rk)
+
+    def test_swap_limit_line_in_reallocation(self):
+        rep = build('realocacao', 0, snapshot=overvalued())
+        html = self.render(rep)
+        self.assertIn('Ativos novos nas trocas', html)
+        self.assertNotIn('Ativos usados', html)
 
     def test_diversification_missing_or_malformed_never_throws(self):
         rep = build()

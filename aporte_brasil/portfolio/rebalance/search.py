@@ -169,7 +169,7 @@ def sell_block(state, asset, route_key: str, platform, cfg: Config) -> str | Non
 
 
 def _evaluate(state, asset, route, cfg: Config, base_score: int, divisor: int | None = None,
-              cap: Cap | None = None) -> Move:
+              cap: Cap | None = None, div0: tuple | None = None) -> Move:
     reason = _precheck(state, asset, route, cfg)
     if reason is None and cap is not None:
         reason = cap.block(state, asset)  # depois de cotacao/regiao/cambio, antes do caixa
@@ -197,7 +197,7 @@ def _evaluate(state, asset, route, cfg: Config, base_score: int, divisor: int | 
         built = built or portfolio.buy(state, asset.id, route.key, route.platform, qty, cfg)
         scored = objective.score(built, cfg)
         after_score, parts = scored['total'], scored['terms']
-    sector0, corr0 = objective.diversification_terms(state, cfg)
+    sector0, corr0 = div0 if div0 is not None else objective.diversification_terms(state, cfg)
     delta = (parts['SectorConcentration'] - sector0, parts['CorrelationPenalty'] - corr0)
     gain = (after_score - base_score) / spent if spent > 0 else 0.0
     if gain <= 0:
@@ -217,7 +217,8 @@ def _moves(state, cfg: Config, exclude_issuers=frozenset(), divisor: int | None 
            budget: Budget | None = None, cap: Cap | None = None) -> list[Move]:
     cap = Cap.for_buys(cfg) if cap is None else cap
     base = objective.score(state, cfg)['total']
-    moves = [_evaluate(state, a, r, cfg, base, divisor, cap) for a, r in _pairs(state, exclude_issuers)]
+    div0 = objective.diversification_terms(state, cfg)  # uma vez por iteracao, nao por candidato
+    moves = [_evaluate(state, a, r, cfg, base, divisor, cap, div0) for a, r in _pairs(state, exclude_issuers)]
     if budget is not None:
         budget.used += len(moves)
     return moves
@@ -235,10 +236,20 @@ def _best(moves: list[Move]) -> Move | None:
     return min(ok, key=lambda m: (-m.gain, m.asset.ticker, m.route.key))
 
 
-def _ranking(moves: list[Move]) -> list[dict]:
+def _ranking(moves: list[Move], state=None, cfg: Config | None = None) -> list[dict]:
+    """Linhas do ranking. Com `state`/`cfg`, cada linha traz tambem avg_rho/sector/sector_weight (D7),
+    calculados uma vez por ativo; sem eles esses campos ficam None."""
+    info: dict = {}
+
+    def div(asset):
+        if asset.id not in info:
+            info[asset.id] = (objective.candidate_diversification(state, cfg, asset) if state is not None
+                              else {'avg_rho': None, 'sector': None, 'sector_weight': None})
+        return info[asset.id]
     rows = [{'asset_id': m.asset.id, 'ticker': m.asset.ticker, 'route': m.route.key,
              'platform': m.route.platform, 'gain_per_real': m.gain, 'blocked': m.blocked,
-             'diversification': {'sector': m.diversification[0], 'correlation': m.diversification[1]}}
+             'diversification': {'sector': m.diversification[0], 'correlation': m.diversification[1]},
+             **div(m.asset)}
             for m in moves]
     rows.sort(key=lambda r: (r['blocked'] is not None,
                              -(r['gain_per_real'] if r['gain_per_real'] is not None else 0.0),
@@ -252,7 +263,8 @@ def _mark_cap(ranking: list[dict], moves: list[Move], cap: Cap) -> list[dict]:
     keys = {(m.asset.id, m.route.key, m.route.platform) for m in moves if m.blocked == cap.message}
     if not keys:
         return ranking
-    rows = [{**r, 'blocked': cap.message} if r['blocked'] is None
+    rows = [{**r, 'blocked': cap.message, 'diversification': {'sector': 0, 'correlation': 0}}
+            if r['blocked'] is None
             and (r['asset_id'], r['route'], r['platform']) in keys else r for r in ranking]
     rows.sort(key=lambda r: (r['blocked'] is not None,
                              -(r['gain_per_real'] if r['gain_per_real'] is not None else 0.0),
@@ -275,7 +287,7 @@ def greedy_buy(state, cfg: Config, exclude_issuers: frozenset = frozenset(), div
             return state, _mark_cap(ranking, moves, cap)
         moves = _moves(state, cfg, exclude_issuers, divisor, budget, cap)
         if ranking is None:
-            ranking = _ranking(moves)
+            ranking = _ranking(moves, state, cfg)
         best = _best(moves)
         if best is None:
             cap.binding = (cap.reached(state) and state.cash_cents >= cfg.direct_step_cents

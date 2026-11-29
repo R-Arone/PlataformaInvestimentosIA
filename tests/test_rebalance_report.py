@@ -57,13 +57,17 @@ class ReportTests(unittest.TestCase):
         rep = build_from_fixture(mode='aporte', amount=1_000_000)
         d = rep['diversification']
         self.assertEqual(set(d), {'mean_correlation', 'sector_hhi', 'top_pairs', 'clusters', 'missing',
-                                  'max_assets', 'assets_bought'})
+                                  'max_assets', 'assets_bought',
+                                  'swap_max_assets', 'swap_assets_bought'})
         self.assertEqual(d['top_pairs'][0], {'a': 'T0013', 'b': 'T0023', 'rho': 0.85})
         self.assertLessEqual(len(d['top_pairs']), 5)
         self.assertEqual([p['rho'] for p in d['top_pairs']], sorted((p['rho'] for p in d['top_pairs']), reverse=True))
         self.assertLessEqual(d['assets_bought'], d['max_assets'])
         self.assertEqual(d['max_assets'], 3)
-        self.assertEqual(set(d['mean_correlation']), {'before', 'after'})
+        self.assertEqual(set(d['mean_correlation']), {'before', 'after', 'known_pct'})
+        self.assertEqual(set(d['mean_correlation']['known_pct']), {'before', 'after'})
+        self.assertGreater(d['mean_correlation']['known_pct']['after'], 0)
+        self.assertLess(d['mean_correlation']['known_pct']['after'], 100)
         self.assertEqual(set(d['sector_hhi']), {'before', 'after'})
         for g in d['clusters']:
             self.assertEqual(set(g), {'tickers', 'weight', 'limit'})
@@ -113,10 +117,58 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(set(r['diversification']), {'sector', 'correlation'})
             self.assertIsInstance(r['diversification']['sector'], int)
             self.assertIsInstance(r['diversification']['correlation'], int)
-        # bloqueado antes de avaliar: 0
-        quote = [r for r in rows if r['blocked'] and 'Cotação' in r['blocked']]
-        for r in quote:
+        # bloqueado antes de avaliar (regra, regiao, limite): 0
+        early = [r for r in rows if r['blocked'] and r['blocked'] != 'Sem ganho líquido']
+        self.assertTrue(early)
+        for r in early:
+            self.assertEqual(r['diversification'], {'sector': 0, 'correlation': 0}, r['ticker'])
+        self.assertTrue(any(r['diversification']['sector'] or r['diversification']['correlation']
+                            for r in rows if not r['blocked']))
+
+    def test_ranking_step_independent_columns(self):
+        """D7: avg_rho / sector / sector_weight por candidato, calculados a mao na fixture."""
+        snap = fx.snapshot()
+        cfg = config.load()
+        st = portfolio.initial(snap, 1_000_000)
+        rows = {r['ticker']: r for r in search.greedy_buy(st, cfg)[1]}
+        values = {a.ticker: v for a, _rk, _p, v in portfolio.iter_values(st)}
+        inv = portfolio.invested(st)
+        # T0023: unico par conhecido com posicao e T0013 (0,85)
+        self.assertEqual(rows['T0023']['avg_rho'], 0.85)
+        # T0013: media ponderada pelo valor de T0023 (0,85) e ETFBR11 (0,6)
+        w = values['T0023'], values['ETFBR11']
+        self.assertAlmostEqual(rows['T0013']['avg_rho'], (w[0] * 0.85 + w[1] * 0.6) / sum(w))
+        by_sector = {}
+        for a, _rk, _p, v in portfolio.iter_values(st):
+            if a.ticker in ('T0013', 'T0023'):
+                by_sector[a.sector] = by_sector.get(a.sector, 0) + v
+        self.assertEqual(rows['T0013']['sector'], 'Energia')
+        self.assertAlmostEqual(rows['T0013']['sector_weight'], by_sector['Energia'] / inv * 100)
+        self.assertEqual(rows['T0013']['sector_weight'], rows['T0023']['sector_weight'])
+        # renda fixa: sem setor nem rho
+        for t in ('CDB01', 'TESOURO-SELIC'):
+            self.assertEqual((rows[t]['avg_rho'], rows[t]['sector'], rows[t]['sector_weight']), (None, None, None))
+        # ETF amplo: sem setor; sem par conhecido com posicao: sem rho
+        self.assertIsNone(rows['ETFBR11']['sector'])
+        self.assertIsNone(rows['ETFXX11']['avg_rho'])
+
+    def test_cap_relabel_zeroes_deltas(self):
+        rep = build_from_fixture(mode='aporte', amount=1_000_000)
+        capped = [r for r in rep['considered'] if r['blocked'] and r['blocked'].startswith('Limite de')]
+        self.assertTrue(capped)
+        for r in capped:
             self.assertEqual(r['diversification'], {'sector': 0, 'correlation': 0})
+
+    def test_summary_text_limit_lines_follow_mode(self):
+        txt = report.summary_text(build_from_fixture(mode='aporte', amount=1_000_000))
+        self.assertIn('Ativos usados:', txt)
+        self.assertNotIn('Ativos novos nas trocas', txt)
+        txt = report.summary_text(build_from_fixture(mode='aporte', amount=1_000_000, allow_reallocation=True))
+        self.assertIn('Ativos novos nas trocas:', txt)
+        self.assertIn('dos pares com dado', txt)
+        txt = report.summary_text(build_from_fixture('realocacao', 0, snapshot=overvalued()))
+        self.assertNotIn('Ativos usados:', txt)
+        self.assertIn('Ativos novos nas trocas:', txt)
 
     def test_ranking_deltas_equal_term_changes_of_the_step(self):
         snap = fx.snapshot()

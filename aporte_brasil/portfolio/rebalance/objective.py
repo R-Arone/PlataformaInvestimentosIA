@@ -317,6 +317,25 @@ def score(state, cfg: Config, terms=TERMS) -> dict:
     return {'total': sum(vals.values()), 'terms': vals}
 
 
+def candidate_diversification(state, cfg: Config, asset) -> dict:
+    """Numeros do candidato que nao dependem do tamanho do passo (D7): `avg_rho` = rho medio com as
+    posicoes nao-RF atuais ponderado pelo valor, so sobre pares com correlacao CONHECIDA (None: RF ou
+    nenhum par); `sector` e `sector_weight` = setor do candidato e seu peso atual (%) entre as posicoes
+    do termo setorial (None: RF ou ETF amplo)."""
+    if is_fixed_income(asset):
+        return {'avg_rho': None, 'sector': None, 'sector_weight': None}
+    snap = state.snapshot
+    num = den = 0.0
+    for j, v in _asset_values(state).items():
+        known = snap.correlations.get(correlation.pair_key(asset.id, j)) if j != asset.id else None
+        if known is not None:
+            num += v * known
+            den += v
+    key, inv = _sector_keys(snap)[asset.id], portfolio.invested(state)
+    weight = None if key is None else (_sector_values(state).get(key, 0) / inv * 100 if inv else 0.0)
+    return {'avg_rho': num / den if den else None, 'sector': key, 'sector_weight': weight}
+
+
 def diversification_terms(state, cfg: Config) -> tuple:
     """(SectorConcentration, CorrelationPenalty) do estado, em centavos."""
     return SECTOR_TERM.value(state, cfg), CORRELATION_TERM.value(state, cfg)

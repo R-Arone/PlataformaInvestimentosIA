@@ -117,14 +117,30 @@ def _assets_bought(final) -> int:
                 and o.reason.get('kind') != 'caixa_sem_oportunidade'})
 
 
+def _known_pct(state):
+    """% dos pares de renda variavel da carteira com correlacao conhecida (None sem pares)."""
+    ids = sorted(_held_variable(state))
+    pairs = [(a, b) for i, a in enumerate(ids) for b in ids[i + 1:]]
+    if not pairs:
+        return None
+    known = sum(correlation.pair_key(a, b) in state.snapshot.correlations for a, b in pairs)
+    return known / len(pairs) * 100
+
+
+def _swap_assets_bought(final) -> int:
+    return len({o.asset_id for o in final.ops if o.side == 'buy' and o.reason.get('swap')})
+
+
 def _diversification(before, final, cfg: Config) -> dict:
     return {
         'mean_correlation': {'before': objective.mean_correlation(before, cfg),
-                             'after': objective.mean_correlation(final, cfg)},
+                             'after': objective.mean_correlation(final, cfg),
+                             'known_pct': {'before': _known_pct(before), 'after': _known_pct(final)}},
         'sector_hhi': {'before': objective.sector_hhi(before), 'after': objective.sector_hhi(final)},
         'top_pairs': _top_pairs(final), 'clusters': _clusters(final, cfg),
         'missing': sorted(correlation.missing(final.snapshot, _held_variable(final).values(), cfg)),
-        'max_assets': cfg.max_new_assets, 'assets_bought': _assets_bought(final)}
+        'max_assets': cfg.max_new_assets, 'assets_bought': _assets_bought(final),
+        'swap_max_assets': cfg.max_swap_new_assets, 'swap_assets_bought': _swap_assets_bought(final)}
 
 
 def _steps(before, final, cfg: Config) -> list:
@@ -301,15 +317,26 @@ def _op_line(op: dict) -> str:
     return f"- {verb} {qty:f} {op['ticker']} ({op['route']}): {_brl(op['gross'])}, {extra}{n}"
 
 
-def _diversification_lines(d) -> list:
+def _of_limit(n: int):
+    return n if n else 'ilimitado'
+
+
+def _diversification_lines(d, rep: dict | None = None) -> list:
     if not d:
         return []
     mc, hhi = d['mean_correlation'], d['sector_hhi']
     corr = ' -> '.join('sem dados' if v is None else f'{v:.2f}' for v in (mc['before'], mc['after']))
-    cap = d['max_assets']
+    known = (mc.get('known_pct') or {}).get('after')
+    corr += '' if known is None else f' ({known:.0f}% dos pares com dado)'
     lines = ['', 'Diversificação', f'Correlação média: {corr}',
-             f"Concentração por setor (HHI): {hhi['before']:.3f} -> {hhi['after']:.3f}",
-             f"Ativos usados: {d['assets_bought']} de {cap if cap else 'ilimitado'}"]
+             f"Concentração por setor (HHI): {hhi['before']:.3f} -> {hhi['after']:.3f}"]
+    mode, inputs = (rep or {}).get('mode'), (rep or {}).get('inputs') or {}
+    # o limite do aporte so vale no aporte e na recompra da venda dirigida; o das trocas, onde ha trocas
+    if mode == 'aporte' or (mode == 'venda_dirigida' and not inputs.get('keep_cash')):
+        lines.append(f"Ativos usados: {d['assets_bought']} de {_of_limit(d['max_assets'])}")
+    if mode == 'realocacao' or (mode == 'aporte' and inputs.get('allow_reallocation')):
+        lines.append(f"Ativos novos nas trocas: {d.get('swap_assets_bought', 0)} de "
+                     f"{_of_limit(d.get('swap_max_assets', 0))}")
     if d['top_pairs']:
         lines.append('Pares mais correlacionados: ' + ', '.join(
             f"{p['a']}/{p['b']} {p['rho']:.2f}" for p in d['top_pairs']))
@@ -331,7 +358,7 @@ def summary_text(rep: dict) -> str:
               + (f" ({rep['cash']['reason']})" if rep['cash']['reason'] else ''),
               f"Retorno esperado: {rep['before']['expected_return_pct']:.2f}% -> "
               f"{rep['after']['expected_return_pct']:.2f}% a.a."]
-    lines += _diversification_lines(rep.get('diversification'))
+    lines += _diversification_lines(rep.get('diversification'), rep)
     if rep['thesis_sales']:
         lines += ['', 'Tese de venda não executada']
         lines += [f"- {t['ticker']}: {', '.join(t['triggers'])} ({t['reason']})" for t in rep['thesis_sales']]
