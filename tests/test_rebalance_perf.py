@@ -1,5 +1,9 @@
 """Desempenho da busca (I1/R33): carteira de 30 ativos precisa responder em poucos segundos.
 
+A carteira grande tem correlacoes densas (todo par de renda variavel com dado) e dois grupos acima
+do limiar, um deles acima do teto de 25% (I2/D10): os caminhos da regra de grupo e do motivo
+do bloqueio entram na conta do tempo.
+
 Os limites de tempo valem para esta maquina de desenvolvimento; defina REBALANCE_SKIP_PERF=1
 para pular em CI lenta (o limite de avaliacoes continua testado abaixo).
 """
@@ -22,10 +26,21 @@ class PerformanceTest(unittest.TestCase):
         out = search.run(snap, cfg, **kw)
         return out, time.perf_counter() - t
 
+    def test_large_snapshot_has_dense_correlations_and_clusters(self):
+        from aporte_brasil.portfolio.rebalance import correlation
+        snap, cfg = large_snapshot(), config.load()
+        var = [a.id for a in snap.assets if a.asset_class != 'rf']
+        self.assertEqual(len(snap.correlations), len(var) * (len(var) - 1) // 2)
+        self.assertEqual(correlation.missing(snap, snap.assets, cfg), [])
+        self.assertEqual(sorted(map(sorted, correlation.clusters(snap, cfg))), [list(g) for g in fx.LARGE_CLUSTERS])
+
     @unittest.skipIf(SKIP, 'REBALANCE_SKIP_PERF=1')
     def test_aporte_100k_on_30_assets_under_5s(self):
         out, dt = self._timed(mode='aporte', amount_cents=10_000_000)
         self.assertLess(dt, LIMIT_S)
+        # o grupo das cinco maiores acoes B3 (~27%) esta acima do teto: a regra barra e explica
+        self.assertTrue(any((r['blocked'] or '').startswith('Regra: CorrelationCluster (grupo T0110')
+                            for r in out['ranking']))
         st = out['state']
         self.assertLess(st.cash_cents, 100)  # tudo investido ou estacionado no caixa
         self.assertTrue(any(o.side == 'buy' and o.reason.get('kind') != 'caixa_sem_oportunidade' for o in st.ops))

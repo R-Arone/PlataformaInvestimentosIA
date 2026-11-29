@@ -114,15 +114,26 @@ class CorrelationCluster:
     e renda fixa ficam isentos. Mesmas regras de R22 (denominator) e R17 (por chave) das demais."""
     name, hard = 'CorrelationCluster', True
 
-    @staticmethod
-    def _keys(state, cfg):
-        """(key_fn, skip) do snapshot: key_fn mapeia id do ativo -> id do grupo; skip = fora de grupos."""
-        of = correlation.cluster_ids(state.snapshot, cfg)
+    _KEYS: dict = {}
+
+    @classmethod
+    def _keys(cls, state, cfg):
+        """(key_fn, skip) do snapshot: key_fn mapeia id do ativo -> id do grupo; skip = fora de grupos.
+        Montados uma vez por (snapshot, limiar), como correlation.clusters."""
+        snap = state.snapshot
+        hit = cls._KEYS.get((id(snap), cfg.corr_cluster_threshold))
+        if hit is not None and hit[0] is snap:
+            return hit[1]
+        of = correlation.cluster_ids(snap, cfg)
 
         def key_fn(a):
             return of[a.id]
         key_fn.__qualname__ = f'cluster@{cfg.corr_cluster_threshold}'  # chave dos memos de _worse_key_after_buy
-        return key_fn, lambda a: a.id not in of
+        out = (key_fn, lambda a: a.id not in of)
+        if len(cls._KEYS) >= 16:
+            cls._KEYS.clear()
+        cls._KEYS[(id(snap), cfg.corr_cluster_threshold)] = (snap, out)
+        return out
 
     def breakdown(self, state, cfg, denominator=None):
         key_fn, skip = self._keys(state, cfg)

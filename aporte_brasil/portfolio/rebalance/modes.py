@@ -73,12 +73,13 @@ def _trial(state, base: dict, guard_floor: int, position, cfg: Config, budget=No
     sold = portfolio.sell(state, asset.id, rk, plat, qty, cfg)
     cap = search.Cap.for_swaps(cfg, since)  # D5: as trocas tem o proprio limite de ativos novos
     trial, _ = search.greedy_buy(sold, cfg, exclude_issuers=frozenset({asset.issuer}),
-                                 divisor=cfg.swap_step_divisor, budget=budget, cap=cap)
+                                 divisor=cfg.swap_step_divisor, budget=budget, cap=cap, ranked=False)
     new_ops = trial.ops[len(state.ops):]
     if len(new_ops) == 1:
         if cap.reached(sold):  # D5: o limite so e a causa se, sem ele, a troca teria destino
             free, _ = search.greedy_buy(sold, cfg, exclude_issuers=frozenset({asset.issuer}),
-                                        divisor=cfg.swap_step_divisor, budget=budget, cap=search.Cap(0))
+                                        divisor=cfg.swap_step_divisor, budget=budget, cap=search.Cap(0),
+                                        ranked=False)
             if len(free.ops) > len(sold.ops):
                 if flags is not None:
                     flags['swap_cap'] = cap.message

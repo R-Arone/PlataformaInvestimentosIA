@@ -300,13 +300,14 @@ def _mark_cap(ranking: list[dict], moves: list[Move], cap: Cap) -> list[dict]:
 
 
 def greedy_buy(state, cfg: Config, exclude_issuers: frozenset = frozenset(), divisor: int | None = None,
-               budget: Budget | None = None, cap: Cap | None = None):
+               budget: Budget | None = None, cap: Cap | None = None, ranked: bool = True):
     """Compra repetidamente o passo de maior ganho por real. Devolve (estado final, ranking da 1a iteracao).
 
     `divisor`: passo = caixa / divisor (R33; padrao cfg.step_cash_divisor). `budget`: para quando o
     teto de avaliacoes acaba (o chamador avisa). `cap`: limite de ativos (padrao Cap.for_buys(cfg));
     ao terminar com o teto atingido, com pares bloqueados por ele e caixa para um passo, `cap.binding`
-    fica True e o ranking mostra o motivo do limite nesses pares (D5)."""
+    fica True e o ranking mostra o motivo do limite nesses pares (D5). `ranked=False` nao monta o
+    ranking (devolve []): as tentativas de troca so usam o estado (I2/D10, desempenho)."""
     cap = Cap.for_buys(cfg) if cap is None else cap
     ranking, moves = None, []
     while True:
@@ -314,7 +315,7 @@ def greedy_buy(state, cfg: Config, exclude_issuers: frozenset = frozenset(), div
             return state, _mark_cap(ranking, moves, cap)
         moves = _moves(state, cfg, exclude_issuers, divisor, budget, cap)
         if ranking is None:
-            ranking = _ranking(moves, state, cfg)
+            ranking = _ranking(moves, state, cfg) if ranked else []
         best = _best(moves)
         if best is None:
             cap.binding = (cap.reached(state) and state.cash_cents >= cfg.direct_step_cents

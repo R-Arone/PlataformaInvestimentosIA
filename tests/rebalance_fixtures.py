@@ -125,5 +125,29 @@ def large_snapshot(**fields):
                          [_pos('offer', None, '20000', 100, None)], fixed_rate_real=7.0))
     base = snapshot()
     data = {f: getattr(base, f) for f in base.__dataclass_fields__}
-    data.update(assets=tuple(assets), **fields)
+    data.update(assets=tuple(assets), correlations=dense_correlations(assets))
+    data.update(fields)
     return Snapshot(**data)
+
+
+LARGE_CLUSTERS = ((110, 111, 112, 113, 114), (400, 401, 402, 403))  # ~27% e ~6% do investido
+
+
+def dense_correlations(assets) -> dict:
+    """Correlacoes densas e realistas para a carteira grande (I2/D10), sem acaso: todo par de renda
+    variavel tem dado. Grupos acima do limiar de 0,8: as cinco maiores acoes B3 (~27%, acima do teto
+    de 25%: a regra de grupo barra compras e trocas para elas) e as quatro acoes de tecnologia; os ETFs amplos andam
+    juntos (0,9) mas ficam fora dos grupos (D8); os demais pares entre 0,30 e 0,75."""
+    ids = sorted(a.id for a in assets if a.asset_class != 'rf')
+    out = {}
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            group = next((g for g in LARGE_CLUSTERS if a in g and b in g), None)
+            if group is not None:
+                rho = 0.82 + (a + b) % 7 / 100  # 0,82 a 0,88
+            elif a // 100 == b // 100 == 3:
+                rho = 0.9
+            else:
+                rho = 0.30 + (7 * a + 13 * b) % 46 / 100  # 0,30 a 0,75
+            out[f'{a}:{b}'] = round(rho, 4)
+    return out
