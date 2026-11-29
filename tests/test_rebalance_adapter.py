@@ -54,7 +54,7 @@ def local_app(macro=True, fixed=None):
     targets = {'rf': 30, 'national': 40, 'international': 30, 'fii': 0, 'crypto': 0, 'other': 0}
     cfg = dict(allocation_targets=targets, allocation_overrides={}, asset_limit=20, sector_limit=40)
     fixed = [dict(id=1, name='CDB01', type='CDB', balance=10000.0, balance_date=DAY.isoformat(), indexer='CDI',
-                  rate=100, tax=15, fee=0, institution='Banco Z', metadata={})] if fixed is None else fixed
+                  rate=100, tax=15, fee=0, institution='Banco Z', liquidity='D+0', metadata={})] if fixed is None else fixed
     macros = {k: {'value': v, 'asof': DAY.isoformat()} for k, v in
               (('selic', 15.0), ('cdi', 14.9), ('ipca', 5.0), ('usd', 5.0))} if macro else {}
     local.data = dict(assets=rows, fixed=fixed, settings=cfg, macro=macros,
@@ -157,6 +157,66 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(a['LCI03'].routes[0].quote_age_days, adapter.STALE_DAYS)
         self.assertTrue(any(w.startswith('LCI03:') and 'sem data' in w for w in warnings))
         self.assertFalse(any(w.startswith('CDB02:') and 'sem data' in w for w in warnings))
+
+    def test_fixed_income_liquidity_from_app_field(self):
+        """I4/R36: só RF com liquidez diária (D+0/D+1, diária) ou vencida entra em trocas e resgates."""
+        def fixed(i, typ, liquidity, **kw):
+            return dict(id=i, name=f'RF{i:02d}', type=typ, balance=1000.0, balance_date=DAY.isoformat(),
+                        indexer='CDI', rate=100, tax=15, fee=0, liquidity=liquidity, metadata={}, **kw)
+        rows = [fixed(11, 'CDB', 'D+1'), fixed(12, 'CDB', 'No vencimento'), fixed(13, 'CDB', ''),
+                fixed(14, 'Tesouro', ''), fixed(15, 'LCI', 'Liquidez diária'), fixed(16, 'CDB', 'D+30'),
+                fixed(17, 'CDB', 'no vencimento', maturity=(DAY - timedelta(days=1)).isoformat()),
+                fixed(18, 'Fundo de renda fixa', 'D+0')]
+        local = local_app()
+        local.data['fixed'] += rows
+        s, warnings = adapter._snapshot(local, adapter._inputs(local, {'amount': 1000}))
+        a = by_ticker(s)
+        self.assertEqual({t: a[t].liquid for t in ('RF11', 'RF12', 'RF13', 'RF14', 'RF15', 'RF16', 'RF17', 'RF18')},
+                         {'RF11': True, 'RF12': False, 'RF13': False, 'RF14': True, 'RF15': True, 'RF16': False,
+                          'RF17': True, 'RF18': True})
+        self.assertTrue(any(w.startswith('RF12:') and 'liquidez diária' in w for w in warnings))
+        self.assertTrue(any(w.startswith('RF13:') and 'liquidez' in w for w in warnings))
+
+    def test_fixed_income_redemption_tax_inputs(self):
+        """IR do resgate: IR do item quando as condições são conhecidas; rendimento pelo capital aportado."""
+        base = dict(type='CDB', balance_date=DAY.isoformat(), indexer='CDI', rate=100, fee=0, liquidity='D+0',
+                    metadata={})
+        rows = [dict(base, id=21, name='RF21', balance=1250.0, invested=1000.0, invested_known=1, tax=17.5,
+                     conditions_known=1),
+                dict(base, id=22, name='RF22', balance=1000.0, invested=0, invested_known=0, tax=15,
+                     conditions_known=1),
+                dict(base, id=23, name='RF23', balance=1000.0, invested=900.0, invested_known=1, tax=0,
+                     conditions_known=0),
+                dict(base, id=24, name='RF24', type='LCI', balance=1000.0, invested=900.0, invested_known=1, tax=0,
+                     conditions_known=0)]
+        local = local_app()
+        local.data['fixed'] += rows
+        a = by_ticker(adapter.snapshot_from_app(local, {'amount': 1000}))
+        self.assertEqual((a['RF21'].rf_tax_pct, a['RF21'].rf_gain_pct), (17.5, 20.0))
+        self.assertEqual((a['RF22'].rf_tax_pct, a['RF22'].rf_gain_pct), (15, None))
+        self.assertEqual((a['RF23'].rf_tax_pct, a['RF23'].rf_gain_pct), (None, 10.0))
+        self.assertEqual(a['RF24'].rf_tax_pct, 0.0)  # LCI/LCA: isentas para pessoa física
+        rep = adapter.run(local, {'mode': 'venda_dirigida', 'asset_id': -21, 'amount': 100, 'keep_cash': True})
+        sell = next(o for o in rep['operations'] if o['side'] == 'sell')
+        self.assertEqual(sell['tax'], 350)  # R$ 100 x 20% de rendimento x 17,5%
+
+    def test_old_rf_balance_buyable_but_not_sellable(self):
+        """I3/R35: Tesouro Selic com extrato de 30 dias segue caixa comprável (sem sintético);
+        com mais de 60 dias a venda fica bloqueada, com aviso."""
+        fixed = [dict(id=7, name='Tesouro Selic 2031', type='Tesouro', balance=5000.0,
+                      balance_date=(DAY - timedelta(days=30)).isoformat(), indexer='Selic', rate=0.1, tax=15, fee=0,
+                      institution='Inter', metadata={})]
+        local = local_app(fixed=fixed)
+        rep = adapter.run(local, {'mode': 'aporte', 'amount': 100})
+        parked = [o for o in rep['operations'] if o['reason'].get('kind') == 'caixa_sem_oportunidade']
+        self.assertEqual([o['ticker'] for o in parked], ['Tesouro Selic 2031'])
+        fixed[0]['balance_date'] = (DAY - timedelta(days=61)).isoformat()
+        s, warnings = adapter._snapshot(local, adapter._inputs(local, {'amount': 100}))
+        self.assertNotIn('TESOURO-SELIC', by_ticker(s))
+        self.assertTrue(any(w.startswith('Tesouro Selic 2031:') and '60 dias' in w for w in warnings), warnings)
+        with self.assertRaises(ValueError) as e:
+            adapter.run(local, {'mode': 'venda_dirigida', 'asset_id': -7, 'amount': 100, 'keep_cash': True})
+        self.assertIn('60 dias', str(e.exception))
 
     def test_europe_scope_counts_as_global(self):
         local = local_app()

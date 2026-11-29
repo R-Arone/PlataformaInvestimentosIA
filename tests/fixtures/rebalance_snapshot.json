@@ -37,7 +37,10 @@
       },
       "volatility": 25.0,
       "fixed_rate_real": null,
-      "is_cash": false
+      "is_cash": false,
+      "liquid": true,
+      "rf_tax_pct": null,
+      "rf_gain_pct": null
     },
     {
       "id": 2,
@@ -75,7 +78,10 @@
       },
       "volatility": 30.0,
       "fixed_rate_real": null,
-      "is_cash": false
+      "is_cash": false,
+      "liquid": true,
+      "rf_tax_pct": null,
+      "rf_gain_pct": null
     },
     {
       "id": 3,
@@ -113,7 +119,10 @@
       },
       "volatility": 20.0,
       "fixed_rate_real": null,
-      "is_cash": false
+      "is_cash": false,
+      "liquid": true,
+      "rf_tax_pct": null,
+      "rf_gain_pct": null
     },
     {
       "id": 4,
@@ -151,7 +160,10 @@
       },
       "volatility": 18.0,
       "fixed_rate_real": null,
-      "is_cash": false
+      "is_cash": false,
+      "liquid": true,
+      "rf_tax_pct": null,
+      "rf_gain_pct": null
     },
     {
       "id": 5,
@@ -189,7 +201,10 @@
       },
       "volatility": 19.0,
       "fixed_rate_real": null,
-      "is_cash": false
+      "is_cash": false,
+      "liquid": true,
+      "rf_tax_pct": null,
+      "rf_gain_pct": null
     },
     {
       "id": 6,
@@ -234,7 +249,10 @@
       },
       "volatility": 35.0,
       "fixed_rate_real": null,
-      "is_cash": false
+      "is_cash": false,
+      "liquid": true,
+      "rf_tax_pct": null,
+      "rf_gain_pct": null
     },
     {
       "id": 7,
@@ -272,7 +290,10 @@
       },
       "volatility": 12.0,
       "fixed_rate_real": null,
-      "is_cash": false
+      "is_cash": false,
+      "liquid": true,
+      "rf_tax_pct": null,
+      "rf_gain_pct": null
     },
     {
       "id": 8,
@@ -310,7 +331,10 @@
       },
       "volatility": null,
       "fixed_rate_real": 6.0,
-      "is_cash": true
+      "is_cash": true,
+      "liquid": true,
+      "rf_tax_pct": null,
+      "rf_gain_pct": null
     },
     {
       "id": 9,
@@ -340,7 +364,10 @@
       },
       "volatility": null,
       "fixed_rate_real": 7.0,
-      "is_cash": false
+      "is_cash": false,
+      "liquid": true,
+      "rf_tax_pct": null,
+      "rf_gain_pct": null
     }
   ],
   "usd_brl": "5.00",

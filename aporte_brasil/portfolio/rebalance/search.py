@@ -4,7 +4,7 @@ from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
 from . import objective, portfolio, rules
 from .config import Config
-from .model import Asset, Operation
+from .model import Asset, Operation, is_fixed_income
 
 _WHOLE_UNIT_ROUTES = ('b3', 'bdr')
 _Q6 = Decimal('0.000001')
@@ -14,6 +14,8 @@ BLOCK_CASH = 'Dinheiro insuficiente para o mínimo por ativo'
 BLOCK_CASH_NEXT = 'Dinheiro insuficiente para o próximo passo'
 BLOCK_REGION = 'Exposição a conferir: cadastre a composição antes de comprar'
 BLOCK_NO_GAIN = 'Sem ganho líquido'
+SELL_ILLIQUID = 'sem liquidez diária'
+SELL_OLD_BALANCE = 'saldo do extrato com mais de {} dias'
 
 
 class Budget:
@@ -89,13 +91,37 @@ def step_quantity(state, asset, route, cfg: Config, divisor: int | None = None) 
 
 
 def _precheck(state, asset, route, cfg: Config) -> str | None:
-    if route.price_cents <= 0 or route.quote_age_days > cfg.max_quote_age_days:
+    """Bloqueio de compra que nao depende do passo. R35: a compra de renda fixa ignora a idade do
+    saldo (o preco e R$ 1 por unidade e a taxa e a do titulo); so cotacao de mercado envelhece."""
+    if route.price_cents <= 0:
+        return BLOCK_QUOTE
+    if not is_fixed_income(asset) and route.quote_age_days > cfg.max_quote_age_days:
         return BLOCK_QUOTE
     # R20: exposicao regional desconhecida (ex.: 'a conferir') nao e comprável; segue vendável.
     if asset.asset_class == 'international' and asset.region not in portfolio.REGIONS:
         return BLOCK_REGION
     if route.key == 'direct' and state.snapshot.usd_brl is None:
         return BLOCK_FX
+    return None
+
+
+def sell_block(state, asset, route_key: str, platform, cfg: Config) -> str | None:
+    """Motivo para nao vender a posicao, ou None (usado por trocas, resgate e venda dirigida).
+
+    Mercado: cotacao ausente/velha (> max_quote_age_days) ou cambio ausente na rota direta.
+    Renda fixa (R35/R36): sem liquidez diaria, ou saldo com mais de max_balance_age_days.
+    """
+    route = portfolio.route_of(asset, route_key, platform)
+    if is_fixed_income(asset):
+        if not asset.liquid:
+            return SELL_ILLIQUID
+        if route.price_cents <= 0 or route.quote_age_days > cfg.max_balance_age_days:
+            return SELL_OLD_BALANCE.format(cfg.max_balance_age_days)
+        return None
+    if route.price_cents <= 0 or route.quote_age_days > cfg.max_quote_age_days:
+        return BLOCK_QUOTE.lower()
+    if route_key == 'direct' and state.snapshot.usd_brl is None:
+        return BLOCK_FX.lower()
     return None
 
 
@@ -188,13 +214,15 @@ def greedy_buy(state, cfg: Config, exclude_issuers: frozenset = frozenset(), div
 
 
 def fill_cash(state, cfg: Config):
-    """Estaciona a sobra no ativo is_cash. Ignora as regras duras: e caixa, nao oportunidade."""
-    asset = next((a for a in state.snapshot.assets if a.is_cash and a.routes), None)
-    if asset is None or state.cash_cents < 100:
+    """Estaciona a sobra na primeira rota compravel de um ativo is_cash (R35). Ignora as regras
+    duras: e caixa, nao oportunidade."""
+    if state.cash_cents < 100:
         return state
-    route = asset.routes[0]
-    if route.price_cents <= 0 or route.quote_age_days > cfg.max_quote_age_days:
+    found = next(((a, r) for a in state.snapshot.assets if a.is_cash for r in a.routes
+                  if _precheck(state, a, r, cfg) is None), None)
+    if found is None:
         return state
+    asset, route = found
     qty = _max_affordable(state, asset, route, cfg)
     if qty <= 0:
         return state

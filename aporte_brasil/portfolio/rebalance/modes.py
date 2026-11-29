@@ -16,13 +16,6 @@ _Q6 = Decimal('0.000001')
 
 # ---- apoio -----------------------------------------------------------------
 
-def _quote_ok(state, asset, route_key: str, cfg: Config, platform=None) -> bool:
-    route = portfolio.route_of(asset, route_key, platform)
-    if route.price_cents <= 0 or route.quote_age_days > cfg.max_quote_age_days:
-        return False
-    return route_key != 'direct' or state.snapshot.usd_brl is not None
-
-
 def _old_enough(bought_at, state, cfg: Config) -> bool:
     return bought_at is None or bought_at <= rules._months_before(state.snapshot.today, cfg.min_hold_months)
 
@@ -32,7 +25,8 @@ def _positions(state, cfg: Config, recent: bool = False):
     out = []
     for (aid, rk, plat), (qty, _avg, at) in state.holdings.items():
         asset = portfolio.asset_of(state, aid)
-        if qty > 0 and (recent or _old_enough(at, state, cfg)) and _quote_ok(state, asset, rk, cfg, plat):
+        if (qty > 0 and (recent or _old_enough(at, state, cfg))
+                and search.sell_block(state, asset, rk, plat, cfg) is None):
             out.append((asset, rk, plat, qty))
     return sorted(out, key=lambda p: (p[0].ticker, p[1], p[2] or ''))
 
@@ -169,13 +163,20 @@ def _directed_sale(state, cfg: Config, asset_id: int, quantity, amount_cents: in
     em rota de unidades inteiras (B3/BDR) -> ValueError. Por valor (amount_cents, bruto):
     comeca pela maior posicao e segue nas demais, pois valores se somam.
     E ordem do usuario: nao ha verificacao de regras sobre a venda; a recompra (em run) e o
-    greedy, passo a passo, com o comportamento normal das regras.
+    greedy, passo a passo, com o comportamento normal das regras. Posicoes que nao podem ser
+    vendidas (search.sell_block: cotacao velha, saldo antigo, sem liquidez diaria) ficam de fora;
+    se nenhuma puder -> ValueError com o motivo (M6, R36).
     """
     asset = portfolio.asset_of(state, asset_id)
     held = sorted(((v, rk, plat) for a, rk, plat, v in portfolio.iter_values(state) if a.id == asset_id),
                   key=lambda x: (-x[0], x[1], x[2] or ''))
     if not held:
         raise ValueError(f'Ativo sem posição na carteira: {asset.ticker}.')
+    # M6/R36: sem cotação recente, com saldo antigo ou sem liquidez diária a venda não é simulada
+    blocks = [search.sell_block(state, asset, rk, plat, cfg) for _v, rk, plat in held]
+    if all(blocks):
+        raise ValueError(f'{asset.ticker}: venda bloqueada ({blocks[0]}).')
+    held = [h for h, why in zip(held, blocks) if why is None]
     if quantity is not None:
         _v, rk, plat = held[0]
         have = state.holdings[(asset_id, rk, plat)][0]
@@ -219,8 +220,13 @@ def _withdraw(state, cfg: Config, amount_cents: int):
     """
     quoted = _positions(state, cfg, recent=True)
     if amount_cents > _value(quoted):
-        stale = sorted({a.ticker for a, *_x in portfolio.iter_values(state)} - {p[0].ticker for p in quoted})
-        extra = f' (cotação ausente ou com mais de 7 dias: {", ".join(stale)})' if stale else ''
+        blocked = {}
+        for a, rk, plat, _v in portfolio.iter_values(state):
+            why = search.sell_block(state, a, rk, plat, cfg)
+            if why:
+                blocked.setdefault(a.ticker, why)
+        extra = ' (fora do resgate: ' + '; '.join(f'{t}: {w}' for t, w in sorted(blocked.items())) + ')' \
+            if blocked else ''
         raise ValueError(f'Resgate maior que a carteira{extra}.')
     warnings = []
     target = state.cash_cents + amount_cents

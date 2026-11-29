@@ -1,8 +1,10 @@
 """IR na venda e livro fiscal do simulador de rebalanceamento.
 
 Dinheiro em centavos (int). O livro fiscal e imutavel: cada venda devolve um
-novo livro. Renda fixa e demais produtos fora de CATEGORIES nao pagam IR aqui
-(o IR de RF entra como taxa liquida em returns.py).
+novo livro. Produtos fora de CATEGORIES nao pagam IR aqui, exceto a renda fixa
+com IR e rendimento acumulado conhecidos (I4/R36): o resgate paga rf_tax_pct
+sobre a parcela de rendimento do valor resgatado. O retorno da RF segue liquido
+de IR em returns.py (R30).
 """
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal
@@ -14,6 +16,7 @@ CATEGORIES = {'Ação B3': 'br_common', 'BDR': 'br_common', 'ETF · renda variá
               'FII': 'fii', 'Ação estrangeira': 'foreign'}
 
 NO_TAX_REASON = 'sem IR na venda nesta simulação'
+RF_TAX_REASON = 'IR estimado sobre o rendimento acumulado no saldo'
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,14 @@ def sale_tax(asset: Asset, position: Position, quantity: Decimal, price_cents: i
       (nao no carry, para nao contar duas vezes).
     """
     category = CATEGORIES.get(asset.product)
+    if category is None and asset.rf_tax_pct is not None and asset.rf_gain_pct is not None:
+        gross = _cents(quantity * Decimal(price_cents))
+        gain = _cents(Decimal(gross) * Decimal(str(asset.rf_gain_pct)) / Decimal(100))
+        taxable = max(0, gain)
+        return _tax(taxable, asset.rf_tax_pct), ledger, {
+            'category': 'rf', 'gain_cents': gain, 'taxable_cents': taxable, 'rate_pct': asset.rf_tax_pct,
+            'exempt': asset.rf_tax_pct == 0, 'crossed_exemption': False, 'carry_used_cents': 0,
+            'reason': RF_TAX_REASON}
     if category is None:
         return 0, ledger, {'category': None, 'gain_cents': 0, 'taxable_cents': 0, 'rate_pct': 0,
                            'exempt': False, 'crossed_exemption': False, 'carry_used_cents': 0,

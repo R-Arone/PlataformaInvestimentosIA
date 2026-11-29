@@ -46,6 +46,16 @@ class Asset:
     volatility: float | None
     fixed_rate_real: float | None
     is_cash: bool
+    # Renda fixa (I4/R36): liquidez diaria (False = fora de trocas, resgate e venda dirigida),
+    # IR do produto no resgate (%) e rendimento acumulado no saldo (% do saldo); None = desconhecido.
+    liquid: bool = True
+    rf_tax_pct: float | None = None
+    rf_gain_pct: float | None = None
+
+
+def is_fixed_income(asset: Asset) -> bool:
+    """Renda fixa do simulador: taxa real contratada conhecida ou ativo de caixa."""
+    return asset.fixed_rate_real is not None or asset.is_cash
 
 
 @dataclass(frozen=True)

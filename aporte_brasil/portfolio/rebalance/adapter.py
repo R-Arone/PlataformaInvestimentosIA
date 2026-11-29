@@ -7,6 +7,7 @@ app, R10). Os avisos dos valores de reserva (R27) entram nos avisos do relatóri
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 import math
+import re
 import statistics
 
 from aporte_brasil.company import stock_fundamentals
@@ -332,6 +333,43 @@ def _fixed_rate(f, macros):
     return round(((1 + net) / (1 + ipca / 100) - 1) * 100, 4)
 
 
+_DAILY = re.compile(r'\bd\s*\+?\s*[01]\b|di[aá]ri|imediat', re.IGNORECASE)
+RF_EXEMPT = ('LCI', 'LCA')  # isentas de IR para pessoa física
+
+
+def _liquid(f, tesouro: bool, today: date) -> bool:
+    """I4/R36: liquidez diária pelo campo 'liquidity' do app (D+0, D+1, diária, imediata).
+
+    Tesouro Direto tem recompra diária pelo Tesouro; título vencido (maturity <= hoje) também
+    é resgatável. Texto vazio ou outro prazo (D+30, no vencimento...) conta como sem liquidez.
+    """
+    if tesouro:
+        return True
+    maturity = _day(f.get('maturity')) if f.get('maturity') else None
+    if maturity is not None and maturity <= today:
+        return True
+    return bool(_DAILY.search(str(f.get('liquidity') or '')))
+
+
+def _redemption_tax(f, typ, balance):
+    """(IR do resgate em %, rendimento acumulado em % do saldo) ou None onde não se sabe (R36).
+
+    IR: o 'tax' do item quando as condições foram informadas (conditions_known); LCI/LCA: 0.
+    Rendimento: (saldo − capital aportado) / saldo, só com o capital informado (invested_known).
+    """
+    if f.get('conditions_known'):
+        tax = f.get('tax') or 0
+    elif typ in RF_EXEMPT:
+        tax = 0.0
+    else:
+        tax = None
+    invested = f.get('invested')
+    gain = None
+    if f.get('invested_known') and _numeric(invested) and balance > 0:
+        gain = round((balance - invested) / balance * 100, 6)
+    return tax, gain
+
+
 def _fixed_asset(app, f, classes, macros, rf_ref, used, warnings) -> Asset:
     name = f.get('name') or f"Renda fixa {f['id']}"
     ticker = name if name not in used else f"{name} #{f['id']}"
@@ -347,18 +385,30 @@ def _fixed_asset(app, f, classes, macros, rf_ref, used, warnings) -> Asset:
     balance = f.get('balance') or 0
     positions = (Position(route_key, None, _quantity(balance), 100, None),) if balance > 0 else ()
     age = _balance_age(app, f, balance)
-    if positions and age == STALE_DAYS:
-        warnings.append(f'{ticker}: saldo sem data válida; compra bloqueada até atualizar o extrato.')
+    liquid = _liquid(f, tesouro, app.today())
+    if positions:
+        if age == STALE_DAYS:
+            warnings.append(f'{ticker}: saldo sem data válida; venda bloqueada até atualizar o extrato.')
+        elif age > config.Config.max_balance_age_days:
+            warnings.append(f'{ticker}: saldo do extrato com mais de {config.Config.max_balance_age_days} dias; '
+                            'venda bloqueada até atualizar o extrato.')
+        if not liquid:
+            text = (f.get('liquidity') or '').strip()
+            warnings.append(f'{ticker}: sem liquidez diária' + (f' ("{text}")' if text else ' informada')
+                            + '; fica fora de trocas e resgates.')
+    tax, gain = _redemption_tax(f, typ, balance)
     return Asset(
         id=-f['id'], ticker=ticker, issuer=f.get('issuer') or f.get('institution') or name,
         asset_class=classes.get('fixed:' + str(f['id']), 'rf'), region='BR', sector=typ, product=typ,
         routes=(Route(route_key, None, 100, True, age),), positions=positions,
         quality=None, discount=None,
-        critical_fail=False, bayes_pp=None, scenario_pp={}, volatility=None, fixed_rate_real=rate, is_cash=selic)
+        critical_fail=False, bayes_pp=None, scenario_pp={}, volatility=None, fixed_rate_real=rate, is_cash=selic,
+        liquid=liquid, rf_tax_pct=None if tax is None else float(tax), rf_gain_pct=gain)
 
 
 def _balance_age(app, f, balance) -> int:
-    """R32: oferta sem saldo e sem data é comprável (0); saldo sem data válida fica bloqueado."""
+    """Idade do extrato em dias. R35: só limita a VENDA (acima de max_balance_age_days); a compra
+    de RF ignora a idade. Oferta sem saldo e sem data -> 0; saldo sem data válida -> STALE_DAYS."""
     day = _day(f.get('balance_date'))
     if day is None and balance <= 0:
         return 0
@@ -420,8 +470,8 @@ def _snapshot(app, inp) -> tuple[Snapshot, list]:
     assets = [_market_asset(app, a, state, opts, classes, inp, warnings) for a in state['assets']]
     used = {a.ticker for a in assets}
     assets += [_fixed_asset(app, f, classes, macros, rf_ref, used, warnings) for f in state.get('fixed', [])]
-    if not any(a.is_cash for a in assets):
-        assets.append(_cash_asset(rf_ref))
+    if not any(a.is_cash and any(r.price_cents > 0 for r in a.routes) for a in assets):
+        assets.append(_cash_asset(rf_ref))  # R35: sempre há um caixa comprável
     sales, gains = _month_br(app, state, today, inp, warnings)
     snapshot = Snapshot(
         today=today, assets=tuple(assets), usd_brl=usd, rf_reference_real=rf_ref,

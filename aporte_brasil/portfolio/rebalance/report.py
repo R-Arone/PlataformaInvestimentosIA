@@ -6,6 +6,7 @@ from decimal import Decimal
 from .. import portfolio_strategy
 from . import objective, portfolio, returns, risk
 from .config import Config
+from .model import is_fixed_income
 
 VERSION = 1
 _REGION_KEYS = portfolio.REGIONS
@@ -158,6 +159,18 @@ def _thesis_sales(before, final, result, cfg: Config) -> list:
     return out
 
 
+def _rf_tax_warnings(final) -> list:
+    """I4/R36: venda de renda fixa sem IR estimado (custo de aquisição ou IR do produto ausente)."""
+    out = []
+    for op in final.ops:
+        asset = portfolio.asset_of(final, op.asset_id)
+        if (op.side == 'sell' and is_fixed_income(asset)
+                and (asset.rf_tax_pct is None or asset.rf_gain_pct is None)):
+            out.append(f'{asset.ticker}: IR do resgate de renda fixa não incluído '
+                       '(informe o capital aportado e o IR do produto).')
+    return out
+
+
 def _cash(final, ops_raw_parked: int, mode: str, inputs: dict) -> dict:
     left = final.cash_cents
     if mode == 'resgate':
@@ -189,7 +202,8 @@ def build(snapshot, cfg: Config, result: dict, mode: str, profile: str, inputs: 
     ops = _operations(before, final, cfg)
     parked = sum(o.gross_cents + o.cost_cents for o in final.ops
                  if o.reason.get('kind') == 'caixa_sem_oportunidade')
-    warnings = list(dict.fromkeys([*result.get('warnings', []), *objective.warnings(final)]))
+    warnings = list(dict.fromkeys([*result.get('warnings', []), *objective.warnings(final),
+                                   *_rf_tax_warnings(final)]))
     return _jsonable({
         'version': VERSION, 'mode': mode, 'profile': profile, 'inputs': inputs,
         'generated_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),

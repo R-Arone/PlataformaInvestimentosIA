@@ -205,7 +205,7 @@ class ModeTests(unittest.TestCase):
 
     def test_withdraw_stale_quote_and_recent_fallback(self):
         s = snap({'T0013', 'T0023'}, stale=['T0013'])
-        with self.assertRaisesRegex(ValueError, 'Resgate maior que a carteira .*cotação.*T0013'):
+        with self.assertRaisesRegex(ValueError, 'Resgate maior que a carteira .*T0013: cotação'):
             search.run(s, CFG, 'resgate', amount_cents=200_000)
         # antigas (T0013, R$ 3.000) nao cobrem R$ 3.500: usa a recente T0023 (R$ 1.000) com aviso
         r = search.run(snap({'T0013', 'T0023'}), CFG, 'resgate', amount_cents=350_000)

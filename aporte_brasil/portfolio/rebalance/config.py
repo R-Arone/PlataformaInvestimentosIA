@@ -48,6 +48,7 @@ class Config:
     direct_step_cents: int = 10000
     pessimistic_limit_pct: float = 2.0
     max_quote_age_days: int = 7
+    max_balance_age_days: int = 60  # R35: venda de RF so com extrato de ate 60 dias (convencao do app)
     soft_penalty_cents_per_pp: int = 10000
     rule_modes: dict = _d(**{r: 'hard' for r in RULES})
     thesis_discount_pct: float = -20
@@ -80,7 +81,7 @@ _PCT_FIELDS = ('discount_full_below_pct', 'overvalued_full_above_pct', 'iof_pct'
 _NONNEG = ('international_real_usd', 'quality_max_pp', 'discount_max_pp', 'overvalued_max_pp',
            'critical_pp', 'bayes_max_pp', 'lambda_class', 'lambda_region', 'brokerage_cents',
            'br_exemption_cents', 'sell_min_ratio', 'sell_min_gain_cents', 'min_hold_months',
-           'sell_chunk_cents', 'min_ticket_cents', 'direct_step_cents', 'max_quote_age_days',
+           'sell_chunk_cents', 'min_ticket_cents', 'direct_step_cents', 'max_quote_age_days', 'max_balance_age_days',
            'soft_penalty_cents_per_pp', 'max_swap_iter')
 
 
