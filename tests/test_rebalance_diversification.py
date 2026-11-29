@@ -3,7 +3,7 @@ import unittest
 from dataclasses import replace
 from decimal import Decimal
 
-from aporte_brasil.portfolio.rebalance import config, correlation, objective, portfolio, search
+from aporte_brasil.portfolio.rebalance import config, correlation, objective, portfolio, rules, search
 from tests import rebalance_fixtures as fx
 
 CFG = config.Config()
@@ -214,6 +214,140 @@ class CorrelationTermTests(unittest.TestCase):
         st = portfolio.initial(s, 400_000)
         final, _ = search.greedy_buy(st, config.load())
         self.assertTrue(any(o.side == 'buy' and o.asset_id == fx.EXT01 for o in final.ops))
+
+
+def hold(s, quantities, cash=0):
+    """Estado com posicoes exatas {ticker: quantidade} na primeira rota de cada ativo."""
+    holdings = {}
+    for t, q in quantities.items():
+        a = asset(s, t)
+        r = a.routes[0]
+        holdings[(a.id, r.key, r.platform)] = (Decimal(q), 1, fx.TODAY.replace(year=2025))
+    return replace(portfolio.initial(s, cash), holdings=holdings)
+
+
+class ClusterRuleTests(unittest.TestCase):
+    """Valores: T0013 3000/un, T0023 2000/un, ETFBR11 10000/un, ETFUS11 12000/un. Grupos: {T0013,T0023}, {ETFUS11,EXT01}."""
+    RULE = rules.CorrelationCluster()
+
+    def test_clusters_from_fixture(self):
+        got = correlation.clusters(fx.snapshot(), CFG)
+        self.assertEqual(sorted(map(sorted, got)),
+                         sorted([sorted([fx.T0013, fx.T0023]), sorted([fx.ETFUS11, fx.EXT01])]))
+        self.assertTrue(all(isinstance(c, frozenset) for c in got))
+
+    def test_clusters_are_cached_per_snapshot_and_threshold(self):
+        s = fx.snapshot()
+        self.assertIs(correlation.clusters(s, CFG), correlation.clusters(s, CFG))
+        low = config.load(overrides={'corr_cluster_threshold': 0.55})  # 1:3 = 0.6 entra: T0013, T0023, ETFBR11
+        self.assertEqual(sorted(map(sorted, correlation.clusters(s, low))),
+                         sorted([[fx.T0013, fx.T0023, fx.ETFBR11], [fx.ETFUS11, fx.EXT01]]))
+        self.assertEqual(len(correlation.clusters(s, CFG)), 2)  # a outra cfg nao contamina o cache
+
+    def test_threshold_is_inclusive_and_default_creates_no_edge(self):
+        s = fx.snapshot(correlations={'1:2': 0.8})
+        self.assertEqual(correlation.clusters(s, CFG), [frozenset({fx.T0013, fx.T0023})])
+        # corr_default >= limiar nao cria aresta: so pares conhecidos contam
+        cfg = config.load(overrides={'corr_default': 0.9})
+        self.assertEqual(correlation.clusters(fx.snapshot(correlations={}), cfg), [])
+        self.assertEqual(correlation.clusters(fx.snapshot(correlations={'1:2': 0.79}), CFG), [])
+
+    def test_components_are_transitive_and_fixed_income_excluded(self):
+        s = fx.snapshot(correlations={'1:2': 0.9, '2:3': 0.9, '3:9': 0.99, '8:1': 0.95})
+        self.assertEqual(correlation.clusters(s, CFG), [frozenset({fx.T0013, fx.T0023, fx.ETFBR11})])
+
+    def test_cluster_rule_blocks_buy_that_worsens(self):
+        s = fx.snapshot()
+        st = hold(s, {'T0013': 80, 'ETFBR11': 76})  # grupo 240000 / 1.000.000 = 24%
+        self.assertEqual(self.RULE.violation(st, CFG), 0)
+        a = asset(s, 'T0023')
+        after, gross, _cost = bought(st, a, '20')  # 280000 / 1.040.000 = 26,9%
+        self.assertAlmostEqual(self.RULE.violation(after, CFG), 280_000 / 1_040_000 * 100 - 25.0)
+        self.assertEqual([v['rule'] for v in rules.check(st, after, CFG)], ['CorrelationCluster'])
+        self.assertEqual(rules.check_buy(st, a, gross, CFG), [{'rule': 'CorrelationCluster'}])
+        small, g2, _c = bought(st, a, '2')  # 244000 / 1.004.000 = 24,3%: ainda dentro
+        self.assertEqual(rules.check(st, small, CFG), [])
+        self.assertEqual(rules.check_buy(st, a, g2, CFG), [])
+
+    def test_check_buy_matches_check_everywhere(self):
+        s = snap_two_sectors()
+        for holdings in ({'T0013': 80, 'ETFBR11': 76}, {'T0013': 100, 'ETFBR11': 70},
+                         {'T0013': 40, 'ETFUS11': 30, 'ETFBR11': 50}, {'CDB01': 1_000_000}):
+            st = hold(s, holdings)
+            for t in ('T0013', 'T0023', 'ETFUS11', 'EXT01', 'ETFBR11', 'NEW01', 'CDB01'):
+                a = asset(s, t)
+                for units in ('2', '20', '60'):
+                    after, gross, _c = bought(st, a, units)
+                    self.assertEqual([v['rule'] for v in rules.check_buy(st, a, gross, CFG)],
+                                     [v['rule'] for v in rules.check(st, after, CFG)], (holdings, t, units))
+
+    def test_preexisting_cluster_excess_does_not_block_others(self):
+        s = fx.snapshot()
+        st = hold(s, {'T0013': 100, 'ETFBR11': 70})  # grupo 300000 / 1.000.000 = 30% (ja acima)
+        self.assertGreater(self.RULE.violation(st, CFG), 0)
+        for t, units in (('ETFBR11', '5'), ('ETFUS11', '3'), ('FII01', '100')):
+            a = asset(s, t)
+            after, gross, _c = bought(st, a, units)
+            self.assertEqual([v for v in rules.check(st, after, CFG) if v['rule'] == 'CorrelationCluster'], [], t)
+            self.assertNotIn({'rule': 'CorrelationCluster'}, rules.check_buy(st, a, gross, CFG), t)
+        a = asset(s, 'T0023')  # mas aumentar o proprio grupo continua bloqueado
+        _after, gross, _c = bought(st, a, '5')
+        self.assertEqual(rules.check_buy(st, a, gross, CFG), [{'rule': 'CorrelationCluster'}])
+
+    def test_per_key_check_rejects_swap_that_creates_new_cluster_breach(self):
+        s = fx.snapshot()
+        st = hold(s, {'T0013': 100, 'ETFBR11': 40, 'ETFUS11': 15})  # g1 300000 (30%), g2 180000 (18%) de 1.0M
+        swap = portfolio.sell(st, fx.T0013, 'b3', None, Decimal(10), CFG)  # g1 cai
+        swap = portfolio.buy(swap, fx.ETFUS11, 'b3', None, Decimal(10), CFG)  # g2 sobe a ~30%
+        res = rules.check(st, swap, CFG, denominator=portfolio.invested(st))
+        self.assertIn('CorrelationCluster', [r['rule'] for r in res])
+        before = self.RULE.breakdown(st, CFG)
+        after = self.RULE.breakdown(swap, CFG, portfolio.invested(st))
+        self.assertLess(after[fx.T0013], before[fx.T0013])  # o grupo vendido melhora...
+        self.assertGreater(after[fx.ETFUS11], before.get(fx.ETFUS11, 0.0))  # ...o comprado passa a violar
+
+    def test_fixed_income_and_assets_outside_clusters_ignored(self):
+        s = fx.snapshot()
+        st = hold(s, {'CDB01': 1_000_000, 'FII01': 100})
+        self.assertEqual(self.RULE.violation(st, CFG), 0)
+        self.assertEqual(self.RULE.breakdown(st, CFG), {})
+        self.assertEqual(self.RULE.violation(st, CFG, denominator=10), 0)
+
+    def test_fixed_denominator_r22(self):
+        s = fx.snapshot()
+        st = hold(s, {'T0013': 100, 'ETFBR11': 70})
+        self.assertAlmostEqual(self.RULE.violation(st, CFG, denominator=600_000), 300_000 / 600_000 * 100 - 25)
+
+    def test_limit_follows_config(self):
+        s = fx.snapshot()
+        st = hold(s, {'T0013': 100, 'ETFBR11': 70})
+        cfg = config.load(overrides={'corr_cluster_limit_pct': 40.0})
+        self.assertEqual(self.RULE.violation(st, cfg), 0)
+
+    def test_soft_mode_penalizes_instead_of_blocking(self):
+        s = fx.snapshot()
+        soft = replace(CFG, rule_modes={**CFG.rule_modes, 'CorrelationCluster': 'soft'})
+        st = hold(s, {'T0013': 100, 'ETFBR11': 70})
+        self.assertEqual([v for v in rules.check(st, st, soft)], [])
+        self.assertLess(objective.score(st, soft)['terms']['SoftRules'], 0)
+        self.assertEqual(objective.score(st, CFG)['terms']['SoftRules'], 0)
+
+    def test_registered_in_rules(self):
+        self.assertIn('CorrelationCluster', [r.name for r in rules.RULES])
+
+    def test_ranking_shows_cluster_rule_for_blocked_candidate(self):
+        s = fx.snapshot()
+        st = hold(s, {'T0013': 80, 'ETFBR11': 76}, cash=1_000_000)
+        _final, ranking = search.greedy_buy(st, CFG)
+        rows = [r for r in ranking if r['ticker'] == 'T0023']
+        self.assertTrue(rows)
+        self.assertEqual(rows[0]['blocked'], 'Regra: CorrelationCluster')
+
+    def test_greedy_never_ends_with_cluster_above_limit_it_did_not_start_with(self):
+        s = fx.snapshot()
+        st = hold(s, {'T0013': 80, 'ETFBR11': 76}, cash=1_000_000)
+        final, _ = search.greedy_buy(st, CFG)
+        self.assertLessEqual(self.RULE.violation(final, CFG), 1e-6)
 
 
 if __name__ == '__main__':

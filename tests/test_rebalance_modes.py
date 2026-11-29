@@ -100,6 +100,7 @@ class LocalSwapTests(unittest.TestCase):
                  class_targets={'national': 100.0}, asset_limit_pct=100.0, sector_limit_pct=100.0)
         cfg = config.load(overrides={'risk_low_min': 0, 'risk_high_min': 0, 'risk_high_max': 100,
                                      'risk_very_high_max': 100,
+                                     'corr_cluster_limit_pct': 100.0,  # T0013/T0023 formam grupo (0.85)
                                      # o empate exige zerar: T0023 (acao, setor Energia) e ETFBR11 (ETF amplo)
                                      # diferem em setor/correlacao, o que desfaz o empate de IR testado aqui
                                      'lambda_sector': 0.0, 'lambda_corr': 0.0})

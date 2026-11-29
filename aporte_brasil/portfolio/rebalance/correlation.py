@@ -53,3 +53,44 @@ def missing(snapshot: Snapshot, assets, cfg) -> list[str]:
     """Tickers de renda variável sem nenhum par conhecido no snapshot."""
     known = {int(i) for k in snapshot.correlations for i in k.split(':')}
     return [a.ticker for a in assets if not is_fixed_income(a) and a.id not in known]
+
+
+_CLUSTER_CACHE: dict = {}
+
+
+def clusters(snapshot: Snapshot, cfg) -> list[frozenset[int]]:
+    """Grupos de ativos de renda variavel muito correlacionados (componentes conexos).
+
+    Aresta quando a correlacao conhecida do par e >= cfg.corr_cluster_threshold; o padrao
+    (corr_default) nunca cria aresta. So grupos com 2+ ativos; calculado uma vez por snapshot e limiar.
+    """
+    key = (id(snapshot), cfg.corr_cluster_threshold)
+    hit = _CLUSTER_CACHE.get(key)
+    if hit is not None and hit[0] is snapshot:
+        return hit[1]
+    eligible = {a.id for a in snapshot.assets if not is_fixed_income(a)}
+    parent = {i: i for i in eligible}
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for pair, value in snapshot.correlations.items():
+        a, b = (int(x) for x in pair.split(':'))
+        if a in eligible and b in eligible and value >= cfg.corr_cluster_threshold:
+            parent[find(a)] = find(b)
+    groups: dict = {}
+    for i in sorted(eligible):
+        groups.setdefault(find(i), set()).add(i)
+    out = sorted((frozenset(g) for g in groups.values() if len(g) >= 2), key=min)
+    if len(_CLUSTER_CACHE) >= 16:
+        _CLUSTER_CACHE.clear()
+    _CLUSTER_CACHE[key] = (snapshot, out)
+    return out
+
+
+def cluster_ids(snapshot: Snapshot, cfg) -> dict[int, int]:
+    """id do ativo -> id do grupo (menor id do grupo); ativos fora de qualquer grupo nao aparecem."""
+    return {i: min(g) for g in clusters(snapshot, cfg) for i in g}

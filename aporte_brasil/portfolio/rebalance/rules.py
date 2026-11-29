@@ -3,7 +3,7 @@ import calendar
 from datetime import date
 from typing import Protocol
 
-from . import portfolio, risk
+from . import correlation, portfolio, risk
 from .config import Config
 
 EPS = 1e-9
@@ -109,6 +109,33 @@ class SectorLimit:
         return sum(self.breakdown(state, cfg, denominator).values())
 
 
+class CorrelationCluster:
+    """Teto por grupo de ativos muito correlacionados (correlation.clusters); ativos fora de grupo
+    e renda fixa ficam isentos. Mesmas regras de R22 (denominator) e R17 (por chave) das demais."""
+    name, hard = 'CorrelationCluster', True
+
+    @staticmethod
+    def _keys(state, cfg):
+        """(key_fn, skip) do snapshot: key_fn mapeia id do ativo -> id do grupo; skip = fora de grupos."""
+        of = correlation.cluster_ids(state.snapshot, cfg)
+
+        def key_fn(a):
+            return of[a.id]
+        key_fn.__qualname__ = f'cluster@{cfg.corr_cluster_threshold}'  # chave dos memos de _worse_key_after_buy
+        return key_fn, lambda a: a.id not in of
+
+    def breakdown(self, state, cfg, denominator=None):
+        key_fn, skip = self._keys(state, cfg)
+        return _excess_by(state, key_fn, cfg.corr_cluster_limit_pct, skip, denominator)
+
+    def worse_after_buy(self, state, cfg, asset, gross):
+        key_fn, skip = self._keys(state, cfg)
+        return _worse_key_after_buy(state, key_fn, cfg.corr_cluster_limit_pct, asset, gross, skip)
+
+    def violation(self, state, cfg, denominator=None):
+        return sum(self.breakdown(state, cfg, denominator).values())
+
+
 class ClassBand:
     name, hard = 'ClassBand', True
 
@@ -175,7 +202,7 @@ class MinHolding:
         return self._sold_cents(state, cfg) * MIN_HOLD_SOFT_PCT / 100
 
 
-RULES = (IssuerLimit(), SectorLimit(), ClassBand(), RiskBands(), MinHolding())
+RULES = (IssuerLimit(), SectorLimit(), CorrelationCluster(), ClassBand(), RiskBands(), MinHolding())
 
 
 def is_hard(rule, cfg: Config) -> bool:
