@@ -116,6 +116,11 @@ SHORTCUT_ICONS={
     'packaging/reiniciar-aporte.ico': {'836861556b930290efaacba8599457a26b4067f04c03f0b373fcb86fdbaaf7b8'},
 }
 
+# Pacote de simulacao de aportes/rebalanceamento.
+MODULES.update('aporte_brasil/portfolio/rebalance/%s.py'%m for m in ['__init__', 'model', 'config', 'costs', 'taxes', 'returns', 'portfolio', 'risk', 'objective', 'rules', 'search', 'modes', 'report', 'adapter'])
+# Arquivos extras permitidos (caminhos exatos, sem curingas).
+EXTRA_FILES={'tests/fixtures/rebalance_snapshot.json','docs/superpowers/specs/2026-11-28-rebalance-search-design.md','docs/superpowers/plans/2026-11-28-rebalance-search.md'}
+
 # Layout anterior (modulos soltos na raiz): so e aceito ao auditar o historico ja publicado.
 LEGACY_ROOT_MODULES={n.rsplit('/',1)[1] for n in MODULES if n.count('/')==2 and not n.endswith('__init__.py')}
 
@@ -125,12 +130,12 @@ LOCAL_TESTS={'test_installer.py','test_model_comparison.py','test_company_histor
 
 def allowed(name,history=False):
     path=PurePosixPath(name)
-    if name in ROOT_FILES|MODULES|ANDROID_FILES or name in SHORTCUT_ICONS or history and name in LEGACY_ROOT_MODULES:return True
+    if name in ROOT_FILES|MODULES|ANDROID_FILES|EXTRA_FILES or name in SHORTCUT_ICONS or history and name in LEGACY_ROOT_MODULES:return True
     if '..' in path.parts or len(path.parts)!=2:return False
     parent,base=path.parts
     return (parent=='static' and path.suffix in ('.html','.css','.js','.svg')
-        or parent=='tests' and base.startswith('test_') and not base.endswith('_live.py') and base not in LOCAL_TESTS and path.suffix=='.py'
-        or parent=='tools' and base in ('check_git_safety.py','export_source.py','build_windows.ps1','runtime_probe.py','prepare_runtime.py','build_installer.py','create_desktop_shortcuts.ps1')
+        or parent=='tests' and base.startswith('test_') and not base.endswith('_live.py') and base not in LOCAL_TESTS and path.suffix=='.py' or parent=='tests' and base=='rebalance_fixtures.py'
+        or parent=='tools' and base in ('check_git_safety.py','export_source.py','build_windows.ps1','runtime_probe.py','prepare_runtime.py','build_installer.py','create_desktop_shortcuts.ps1','rebalance_sim.py')
         or parent=='packaging' and base in ('Instalar.cmd','Uninstall.ps1','LEIA-ME.txt')
         or parent=='.githooks' and base in ('pre-commit','pre-push'))
 
