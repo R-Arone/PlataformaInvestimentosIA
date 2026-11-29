@@ -94,10 +94,10 @@ _PCT_FIELDS = ('discount_full_below_pct', 'overvalued_full_above_pct', 'iof_pct'
                'risk_low_min', 'risk_high_min', 'risk_high_max', 'risk_very_high_max',
                'pessimistic_limit_pct', 'class_band_pp', 'region_band_pp', 'corr_cluster_limit_pct')
 _NONNEG = ('international_real_usd', 'quality_max_pp', 'discount_max_pp', 'overvalued_max_pp',
-           'critical_pp', 'bayes_max_pp', 'lambda_class', 'lambda_region', 'lambda_sector', 'lambda_corr', 'brokerage_cents',
-           'br_exemption_cents', 'sell_min_ratio', 'sell_min_gain_cents', 'min_hold_months',
-           'sell_chunk_cents', 'min_ticket_cents', 'direct_step_cents', 'max_quote_age_days', 'max_balance_age_days',
-           'soft_penalty_cents_per_pp', 'max_swap_iter')
+           'critical_pp', 'bayes_max_pp', 'lambda_class', 'lambda_region', 'lambda_sector', 'lambda_corr',
+           'brokerage_cents', 'br_exemption_cents', 'sell_min_ratio', 'sell_min_gain_cents', 'min_hold_months',
+           'sell_chunk_cents', 'min_ticket_cents', 'direct_step_cents', 'max_quote_age_days',
+           'max_balance_age_days', 'soft_penalty_cents_per_pp', 'max_swap_iter')
 
 
 def _num(v):

@@ -6,11 +6,13 @@ app, R10). Os avisos dos valores de reserva (R27) entram nos avisos do relatóri
 """
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+import bisect
 import math
 import re
 import statistics
 
 from aporte_brasil.company import stock_fundamentals
+from aporte_brasil.market import benchmark_prices
 from aporte_brasil.portfolio import holdings, investment_exposure, investment_risk, long_term, portfolio_coupling
 from . import config, correlation, model, modes, portfolio, report, search
 from .model import Asset, Position, Route, Snapshot
@@ -234,22 +236,68 @@ def _volatility(app, a):
     return round(statistics.stdev(rets) * math.sqrt(252) * 100, 4)
 
 
-def _correlations(app, state, assets, cfg) -> dict:
+_FX_GAP_DAYS = 5  # fechamento do dolar mais recente aceito para uma data sem cotacao (feriado/fim de semana)
+
+
+def _usd_brl_series(app) -> dict:
+    """{data ISO: USD/BRL} do histórico diário já salvo (benchmark_prices), ou {} se não houver."""
+    read, connect = getattr(app, 'read_cache', None), getattr(app, 'connect', None)
+    if not callable(read) or not callable(connect):
+        return {}
+    try:
+        with connect() as c:
+            rows = ((read(c, benchmark_prices.CACHE, {}) or {}).get('series') or {}).get('usd', {}).get('prices') or []
+    except Exception:  # cache ilegível: segue sem câmbio (há aviso)
+        return {}
+    return {r['date']: float(r['close']) for r in rows
+            if isinstance(r, dict) and _numeric(r.get('close')) and r['close'] > 0 and isinstance(r.get('date'), str)}
+
+
+def _to_brl(points: dict, fx: dict) -> dict:
+    """Converte fechamentos em USD pelo dólar do mesmo dia (ou o último de até 5 dias antes)."""
+    days = sorted(fx)
+    out = {}
+    for d, v in points.items():
+        i = bisect.bisect_right(days, d)
+        if i and (date.fromisoformat(d) - date.fromisoformat(days[i - 1])).days <= _FX_GAP_DAYS:
+            out[d] = v * fx[days[i - 1]]
+    return out
+
+
+def _correlations(app, state, assets, cfg, warnings) -> dict:
     """Pearson entre os ativos de renda variável pelos fechamentos já salvos dos últimos corr_window_days.
 
     Só lê o histórico local (portfolio_coupling.completed_prices); RF e ativos sem histórico ficam de fora.
+    Ação direta do exterior usa snapshots['us_history'] (USD): converte pelo dólar diário salvo; sem essa
+    série usa os retornos em USD e avisa. Histórico em outra moeda é ignorado com aviso.
     """
     today = app.today()
     start = (today - timedelta(days=cfg.corr_window_days)).isoformat()
     rows = {a['id']: a for a in state['assets']}
+    fx = None
     series = {}
     for asset in assets:
         row = rows.get(asset.id)
         if row is None or model.is_fixed_income(asset) or row.get('value_at_cost'):
             continue
-        market = 'US' if row.get('asset_type') in ('foreign', 'global_stock', 'global_etf') else 'BR'
-        points = {d: v for d, v in portfolio_coupling.completed_prices(row, today, app.now(), market).items()
-                  if d >= start}
+        us = row.get('asset_type') == 'foreign'
+        snap = row.get('snapshots', {}).get('us_history' if us else 'history', {})
+        currency = snap.get('data', {}).get('currency', 'USD' if us else 'BRL')
+        if not snap or currency != ('USD' if us else 'BRL'):
+            if snap:
+                warnings.append(f"{asset.ticker}: histórico em {currency} ignorado nas correlações.")
+            continue
+        points = portfolio_coupling.completed_prices({'snapshots': {'history': snap}}, today, app.now(),
+                                                     'US' if us else 'BR')
+        if currency == 'USD':
+            if fx is None:
+                fx = _usd_brl_series(app)
+                if not fx:
+                    warnings.append('Sem histórico local do dólar: correlações de ações do exterior usam '
+                                    'retornos em USD, sem o efeito cambial.')
+            if fx:
+                points = _to_brl(points, fx)
+        points = {d: v for d, v in points.items() if d >= start}
         if points:
             series[asset.id] = points
     return correlation.pearson(series, cfg.corr_min_obs)
@@ -495,7 +543,7 @@ def _snapshot(app, inp) -> tuple[Snapshot, list]:
         scenario_probs={'base': 1.0}, asset_limit_pct=float(settings['asset_limit']),
         sector_limit_pct=float(settings['sector_limit']), month_sales_br_cents=sales, month_gains_br_cents=gains,
         carry_losses_cents=dict(inp['carry_losses_cents']), foreign_year_net_cents=inp['foreign_year_net_cents'],
-        correlations=_correlations(app, state, assets, _config(inp)))
+        correlations=_correlations(app, state, assets, _config(inp), warnings))
     return snapshot, list(dict.fromkeys(warnings))
 
 
