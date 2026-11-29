@@ -4,15 +4,15 @@ Somente leitura do que já está salvo neste computador: não grava, não consul
 dispara downloads. Preços já vêm em reais (a cotação de ativos do exterior é a convertida pelo
 app, R10). Os avisos dos valores de reserva (R27) entram nos avisos do relatório.
 """
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 import math
 import re
 import statistics
 
 from aporte_brasil.company import stock_fundamentals
-from aporte_brasil.portfolio import holdings, investment_exposure, investment_risk, long_term
-from . import config, model, modes, portfolio, report, search
+from aporte_brasil.portfolio import holdings, investment_exposure, investment_risk, long_term, portfolio_coupling
+from . import config, correlation, model, modes, portfolio, report, search
 from .model import Asset, Position, Route, Snapshot
 
 KEYS = {'mode', 'amount', 'asset_id', 'quantity', 'keep_cash', 'allow_reallocation', 'profile', 'overrides',
@@ -232,6 +232,27 @@ def _volatility(app, a):
     if len(rets) < 30:
         return None
     return round(statistics.stdev(rets) * math.sqrt(252) * 100, 4)
+
+
+def _correlations(app, state, assets, cfg) -> dict:
+    """Pearson entre os ativos de renda variável pelos fechamentos já salvos dos últimos corr_window_days.
+
+    Só lê o histórico local (portfolio_coupling.completed_prices); RF e ativos sem histórico ficam de fora.
+    """
+    today = app.today()
+    start = (today - timedelta(days=cfg.corr_window_days)).isoformat()
+    rows = {a['id']: a for a in state['assets']}
+    series = {}
+    for asset in assets:
+        row = rows.get(asset.id)
+        if row is None or model.is_fixed_income(asset) or row.get('value_at_cost'):
+            continue
+        market = 'US' if row.get('asset_type') in ('foreign', 'global_stock', 'global_etf') else 'BR'
+        points = {d: v for d, v in portfolio_coupling.completed_prices(row, today, app.now(), market).items()
+                  if d >= start}
+        if points:
+            series[asset.id] = points
+    return correlation.pearson(series, cfg.corr_min_obs)
 
 
 def _critical(a) -> bool:
@@ -473,7 +494,8 @@ def _snapshot(app, inp) -> tuple[Snapshot, list]:
         class_targets={k: float(v) for k, v in targets.items()}, region_targets=dict(inp['region_targets']),
         scenario_probs={'base': 1.0}, asset_limit_pct=float(settings['asset_limit']),
         sector_limit_pct=float(settings['sector_limit']), month_sales_br_cents=sales, month_gains_br_cents=gains,
-        carry_losses_cents=dict(inp['carry_losses_cents']), foreign_year_net_cents=inp['foreign_year_net_cents'])
+        carry_losses_cents=dict(inp['carry_losses_cents']), foreign_year_net_cents=inp['foreign_year_net_cents'],
+        correlations=_correlations(app, state, assets, _config(inp)))
     return snapshot, list(dict.fromkeys(warnings))
 
 

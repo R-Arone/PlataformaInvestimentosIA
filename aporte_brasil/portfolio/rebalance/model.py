@@ -79,6 +79,8 @@ class Snapshot:
     month_gains_br_cents: int
     carry_losses_cents: dict[str, int]
     foreign_year_net_cents: int
+    # Correlacao de Pearson por par (correlation.pair_key -> -1..1); par ausente = desconhecido.
+    correlations: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -135,7 +137,7 @@ def snapshot_to_json(s: Snapshot) -> dict:
     d['today'] = _date(s.today)
     d['usd_brl'] = _dec(s.usd_brl)
     d['assets'] = [_asset_to(a) for a in s.assets]
-    for k in ('class_targets', 'region_targets', 'scenario_probs', 'carry_losses_cents'):
+    for k in ('class_targets', 'region_targets', 'scenario_probs', 'carry_losses_cents', 'correlations'):
         d[k] = dict(d[k])
     return d
 
@@ -157,4 +159,5 @@ def snapshot_from_json(d: dict) -> Snapshot:
     d['assets'] = tuple(_asset_from(a) for a in d['assets'])
     for k in ('class_targets', 'region_targets', 'scenario_probs', 'carry_losses_cents'):
         d[k] = dict(d[k])
+    d['correlations'] = dict(d.get('correlations') or {})
     return Snapshot(**d)

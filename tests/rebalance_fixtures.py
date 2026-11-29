@@ -81,7 +81,8 @@ def snapshot(stale=(), changes=None, **fields):
         scenario_probs={'base': 0.6, 'pessimistic': 0.4},
         asset_limit_pct=20.0, sector_limit_pct=35.0,
         month_sales_br_cents=0, month_gains_br_cents=0, carry_losses_cents={},
-        foreign_year_net_cents=0)
+        foreign_year_net_cents=0,
+        correlations={'1:2': 0.85, '4:6': 0.82, '1:3': 0.6})
     data.update(fields)
     return Snapshot(**data)
 

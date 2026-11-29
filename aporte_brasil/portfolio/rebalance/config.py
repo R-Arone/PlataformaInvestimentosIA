@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 
-RULES = ('IssuerLimit', 'SectorLimit', 'ClassBand', 'RiskBands', 'MinHolding')
+RULES = ('IssuerLimit', 'SectorLimit', 'ClassBand', 'RiskBands', 'MinHolding', 'CorrelationCluster')
 
 
 def _d(**kw):
@@ -40,6 +40,14 @@ class Config:
     br_exemption_cents: int = 2_000_000
     lambda_class: float = 2.0
     lambda_region: float = 1.0
+    lambda_sector: float = 0.2
+    lambda_corr: float = 0.5
+    corr_default: float = 0.3  # correlacao assumida para par sem historico
+    corr_cluster_threshold: float = 0.8
+    corr_cluster_limit_pct: float = 25.0
+    corr_min_obs: int = 60
+    corr_window_days: int = 365
+    max_new_assets: int = 3  # 0 = ilimitado
     class_band_pp: float = 5
     region_band_pp: float = 10
     risk_low_min: float = 20
@@ -84,9 +92,9 @@ PROFILES = {
 
 _PCT_FIELDS = ('discount_full_below_pct', 'overvalued_full_above_pct', 'iof_pct', 'iof_inbound_pct', 'b3_fee_pct',
                'risk_low_min', 'risk_high_min', 'risk_high_max', 'risk_very_high_max',
-               'pessimistic_limit_pct', 'class_band_pp', 'region_band_pp')
+               'pessimistic_limit_pct', 'class_band_pp', 'region_band_pp', 'corr_cluster_limit_pct')
 _NONNEG = ('international_real_usd', 'quality_max_pp', 'discount_max_pp', 'overvalued_max_pp',
-           'critical_pp', 'bayes_max_pp', 'lambda_class', 'lambda_region', 'brokerage_cents',
+           'critical_pp', 'bayes_max_pp', 'lambda_class', 'lambda_region', 'lambda_sector', 'lambda_corr', 'brokerage_cents',
            'br_exemption_cents', 'sell_min_ratio', 'sell_min_gain_cents', 'min_hold_months',
            'sell_chunk_cents', 'min_ticket_cents', 'direct_step_cents', 'max_quote_age_days', 'max_balance_age_days',
            'soft_penalty_cents_per_pp', 'max_swap_iter')
@@ -122,6 +130,10 @@ def _validate(c: Config):
         raise ValueError('Valor não pode ser negativo: remittance_fixed_cents.')
     if set(c.rule_modes) != set(RULES) or any(m not in ('hard', 'soft') for m in c.rule_modes.values()):
         raise ValueError('Modo de regra inválido: use hard ou soft para cada regra.')
+    for n in ('corr_default', 'corr_cluster_threshold'):
+        v = getattr(c, n)
+        if not _num(v) or not -1 <= v <= 1:
+            raise ValueError(f'Correlação fora de -1 a 1: {n}.')
     if c.risk_high_min > c.risk_high_max:
         raise ValueError('Faixa de risco alto inválida.')
     # M10: limites que mantem cada simulacao curta (o endpoint roda dentro do REQUEST_LOCK)
@@ -134,6 +146,7 @@ _INT_BOUNDS = (
     ('max_swap_iter', 0, 200), ('direct_step_cents', 1000, 10_000_000), ('b3_step_units', 1, 100_000),
     ('sell_chunk_cents', 10_000, 100_000_000), ('min_ticket_cents', 0, 100_000_000),
     ('min_hold_months', 0, 120), ('max_quote_age_days', 0, 3650), ('max_balance_age_days', 0, 3650),
+    ('corr_min_obs', 2, 10_000), ('corr_window_days', 30, 3650), ('max_new_assets', 0, 100),
     ('brokerage_cents', 0, 100_000_000), ('br_exemption_cents', 0, 10**12),
     ('sell_min_gain_cents', 0, 10**12), ('soft_penalty_cents_per_pp', 0, 10**12))
 
