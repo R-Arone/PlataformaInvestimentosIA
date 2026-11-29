@@ -3,7 +3,7 @@ import unittest
 from dataclasses import replace
 from decimal import Decimal
 
-from aporte_brasil.portfolio.rebalance import config, correlation, objective, portfolio, rules, search
+from aporte_brasil.portfolio.rebalance import config, correlation, modes, objective, portfolio, rules, search
 from tests import rebalance_fixtures as fx
 
 CFG = config.Config()
@@ -296,15 +296,39 @@ class ClusterRuleTests(unittest.TestCase):
 
     def test_per_key_check_rejects_swap_that_creates_new_cluster_breach(self):
         s = fx.snapshot()
-        st = hold(s, {'T0013': 100, 'ETFBR11': 40, 'ETFUS11': 15})  # g1 300000 (30%), g2 180000 (18%) de 1.0M
-        swap = portfolio.sell(st, fx.T0013, 'b3', None, Decimal(10), CFG)  # g1 cai
-        swap = portfolio.buy(swap, fx.ETFUS11, 'b3', None, Decimal(10), CFG)  # g2 sobe a ~30%
+        st = hold(s, {'T0013': 100, 'ETFBR11': 40, 'ETFUS11': 15})  # total 880000: g1 300000 (~34%), g2 180000 (~20,5%)
+        swap = portfolio.sell(st, fx.T0013, 'b3', None, Decimal(10), CFG)  # g1 cai a 270000
+        swap = portfolio.buy(swap, fx.ETFUS11, 'b3', None, Decimal(10), CFG)  # g2 sobe a 300000 (~34% do total
+        # inicial); a troca nao se autofinancia (compra 120000 com 30000 vendidos), so o teste da regra por chave
         res = rules.check(st, swap, CFG, denominator=portfolio.invested(st))
         self.assertIn('CorrelationCluster', [r['rule'] for r in res])
         before = self.RULE.breakdown(st, CFG)
         after = self.RULE.breakdown(swap, CFG, portfolio.invested(st))
         self.assertLess(after[fx.T0013], before[fx.T0013])  # o grupo vendido melhora...
         self.assertGreater(after[fx.ETFUS11], before.get(fx.ETFUS11, 0.0))  # ...o comprado passa a violar
+
+    def test_swap_into_cluster_member_rejected_but_non_cluster_accepted(self):
+        """Grupo acima do teto: a troca para um membro do grupo nao acontece (a compra e barrada
+        no greedy, por isso o motivo da troca e 'sem destino'); para ativo fora do grupo ela passa."""
+        def swap_search(keep, **over):
+            s = fx.snapshot(class_targets={'national': 100.0}, asset_limit_pct=100.0, sector_limit_pct=100.0)
+            s = replace(s, assets=tuple(a for a in s.assets if a.ticker in keep))
+            cfg = config.load(overrides={'risk_low_min': 0, 'risk_high_min': 0, 'risk_high_max': 100,
+                                         'risk_very_high_max': 100, 'lambda_sector': 0.0, 'lambda_corr': 0.0,
+                                         'class_band_pp': 100.0, **over})
+            st = hold(s, {'T0013': 100, 'T0023': 50, 'FII01': 200})  # grupo 400000 / 600000 = 67%
+            self.assertEqual(rules.CorrelationCluster().violation(st, cfg) > 0, 'corr_cluster_limit_pct' not in over)
+            _st, swaps, rejected = modes.swap_search(st, cfg, max_iter=1)
+            return swaps, {r['ticker']: r['reason'] for r in rejected}
+
+        swaps, why = swap_search(('T0013', 'T0023', 'FII01'))  # so ha membros do grupo como destino
+        self.assertEqual(swaps, [])
+        self.assertEqual(why['FII01'], 'sem destino')
+        swaps, _why = swap_search(('T0013', 'T0023', 'FII01'), corr_cluster_limit_pct=100.0)  # sem teto: troca ocorre
+        self.assertEqual([b['asset_id'] for b in swaps[0]['buys']], [fx.T0013] * 3)
+        swaps, _why = swap_search(('T0013', 'T0023', 'FII01', 'ETFBR11'))  # fora do grupo: aceita
+        self.assertEqual((swaps[0]['sell']['asset_id'], {b['asset_id'] for b in swaps[0]['buys']}),
+                         (fx.FII01, {fx.ETFBR11}))
 
     def test_fixed_income_and_assets_outside_clusters_ignored(self):
         s = fx.snapshot()
