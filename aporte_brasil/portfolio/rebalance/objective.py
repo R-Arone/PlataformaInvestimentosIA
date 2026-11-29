@@ -84,13 +84,18 @@ class ClassDeviation:
 
 
 class RegionDeviation:
-    """Base = valor dos ativos internacionais com regiao conhecida (R18), nao o total investido."""
+    """Base = valor dos ativos internacionais com regiao conhecida (R18), nao o total investido.
+
+    Sem metas regionais o termo vale 0 (R37/M2): nao ha desvio a medir (CLI e app iguais).
+    """
     name = 'RegionDeviation'
 
     def value(self, state, cfg):
         return self._of(portfolio.value_by(state, 'region'), state, cfg)
 
     def _of(self, values, state, cfg):
+        if not state.snapshot.region_targets:
+            return 0
         return _deviation(_weights_of(values), state.snapshot.region_targets, sum(values.values()),
                           cfg.lambda_region)
 

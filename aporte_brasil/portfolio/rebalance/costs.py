@@ -11,7 +11,8 @@ COST_SOURCES = {
         'title': 'Decreto nº 12.499/2025, art. 15-B, inciso XXI-A: IOF de 1,10% na remessa ao exterior com finalidade de investimento',
         'url': 'https://planalto.gov.br/ccivil_03/_ato2023-2026/2025/decreto/d12499.htm',
         'checked': _CHECKED,
-        'note': 'Alíquota confirmada na página oficial; a volta (câmbio de entrada) não tem IOF neste modelo.',
+        'note': 'Alíquota confirmada na página oficial. A volta (câmbio de entrada) usa iof_inbound_pct '
+                '(0,38%, ver iof_inbound).',
     },
     'spread_inter': {
         'title': 'Inter Global Account (página oficial do Inter)',

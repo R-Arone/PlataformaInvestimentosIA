@@ -108,6 +108,65 @@ class ReportTests(unittest.TestCase):
         expected = (row['cost'] + row['tax']) / annual if annual > 0 else None
         self.assertEqual(row['breakeven_h'], expected)
 
+    def test_rows_split_return_and_target_adjustment(self):
+        """I6/R38: cada linha separa retorno esperado (R$ em H) e ajuste de metas; a soma com custos
+        e IR é a melhora no objetivo (gain_net)."""
+        for mode, amount, snap in (('aporte', 1_000_000, None), ('realocacao', 0, overvalued())):
+            rep = full(mode, amount, snapshot=snap)[0]
+            for o in rep['operations'] + rep['swaps']:
+                d = o['terms_delta'] if 'terms_delta' in o else None
+                if d is not None:
+                    self.assertEqual(o['return_delta'], d['ExpectedReturn'])
+                    self.assertEqual(o['targets_delta'],
+                                     d['ClassDeviation'] + d['RegionDeviation'] + d['SoftRules'])
+                    self.assertEqual(o['gain_net'], o['return_delta'] + o['targets_delta'] + d['Costs'] + d['Taxes'])
+            for sw in rep['swaps']:
+                self.assertEqual(sw['net'], sw['return_delta'] + sw['targets_delta'] - sw['cost'])
+
+    def test_swap_rows_use_pair_breakeven(self):
+        """I6/R38: compra paga por uma troca não mostra breakeven sem o custo da venda."""
+        rep = full('realocacao', 0, snapshot=overvalued())[0]
+        self.assertTrue(rep['swaps'])
+        sw = rep['swaps'][0]
+        pair = sw['cost'] / (sw['return_delta'] / 5) if sw['return_delta'] > 0 else None
+        self.assertEqual(sw['breakeven_h'], pair)
+        bought = {b['ticker'] for b in sw['buys']}
+        rows = [o for o in rep['operations'] if o['side'] == 'buy' and o['ticker'] in bought]
+        self.assertTrue(rows)
+        for o in [*rows, *(o for o in rep['operations'] if o['side'] == 'sell')]:
+            self.assertTrue(o['swap'])  # realocação: toda operação vem de uma troca
+            ids = o['swap']
+            ret = sum(rep['swaps'][n - 1]['return_delta'] for n in ids)
+            cost = sum(rep['swaps'][n - 1]['cost'] for n in ids)
+            self.assertEqual(o['breakeven_h'], cost / (ret / 5) if ret > 0 else None)
+            if o['side'] == 'buy' and o['return_delta'] > 0 and o['breakeven_h'] is not None:
+                # inclui a venda e o IR que pagaram a compra: maior que o da compra sozinha
+                self.assertGreater(o['breakeven_h'], (o['cost'] + o['tax']) / (o['return_delta'] / 5))
+
+    def test_regions_without_targets_have_no_target_or_band(self):
+        """I5/R37: sem metas regionais a região não pesa e o relatório não mostra meta 0 ± 10."""
+        snap = fx.snapshot(region_targets={})
+        rep, result, _snap, cfg = full('aporte', 1_000_000, snapshot=snap)
+        for r in rep['after']['regions']:
+            self.assertIsNone(r['target'])
+            self.assertIsNone(r['band'])
+        self.assertEqual(objective.RegionDeviation().value(result['state'], cfg), 0)
+        self.assertTrue(all(o['terms_delta']['RegionDeviation'] == 0 for o in rep['operations']))
+        with_targets = build_from_fixture()
+        self.assertEqual(with_targets['after']['regions'][0]['band'], 10)
+
+    def test_premises_and_cost_sources(self):
+        """M4: premissas completas de custo e as fontes no relatório."""
+        rep = build_from_fixture()
+        for k in ('iof_pct', 'iof_inbound_pct', 'b3_fee_pct', 'remittance_fixed_cents', 'spread_pct'):
+            self.assertIn(k, rep['premises'])
+        self.assertEqual(rep['premises']['iof_inbound_pct'], 0.38)
+        self.assertEqual(set(rep['cost_sources']), {'iof', 'iof_inbound', 'spread_inter', 'spread_xp', 'b3_fee'})
+        for src in rep['cost_sources'].values():
+            self.assertTrue(src['url'].startswith('https://'))
+            self.assertRegex(src['checked'], r'^\d{4}-\d{2}-\d{2}$')
+        self.assertNotIn('não tem IOF', rep['cost_sources']['iof']['note'])
+
     def test_aggregated_sell_merges_tax_explanation(self):
         snap = fx.snapshot(month_sales_br_cents=1_950_000)
         cfg = config.load()

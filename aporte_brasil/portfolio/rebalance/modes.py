@@ -11,6 +11,7 @@ NO_DESTINATION = 'sem destino'
 LOW_GAIN = 'ganho insuficiente'
 PESSIMISTIC = 'cenário pessimista'
 TINY_CHUNK = 'bloco abaixo do mínimo'
+TARGET_TERMS = ('ClassDeviation', 'RegionDeviation', 'SoftRules')  # "ajuste de metas" (R38)
 _Q6 = Decimal('0.000001')
 
 
@@ -94,12 +95,22 @@ def _trial(state, base: dict, guard_floor: int, position, cfg: Config, budget=No
         'sell': _op_row(state, sell_op, True),
         'buys': [_op_row(state, o, False) for o in new_ops[1:]],
         'gross': gross, 'net': net, 'cost': cost,
+        # R38: net = retorno esperado em H + ajuste de metas − (custos + IR)
+        'return_delta': d_return,
+        'targets_delta': sum(after['terms'][t] - base['terms'][t] for t in TARGET_TERMS),
         'breakeven_h': (cost / (d_return / cfg.horizon_years)) if d_return > 0 else None,
         'pessimistic_delta': pess_after - pessimistic(state, cfg),
         '_state': trial,
         '_easy': sell_op.tax_cents == 0 or sell_op.reason['imposto'].get('gain_cents', 0) < 0,
     }
     return swap, None
+
+
+def _tag_swap(before, after, number: int):
+    """Marca as operacoes da troca com reason['swap'] = numero (o relatorio calcula o breakeven do par)."""
+    n = len(before.ops)
+    tagged = tuple(replace(o, reason={**o.reason, 'swap': number}) for o in after.ops[n:])
+    return replace(after, ops=after.ops[:n] + tagged)
 
 
 def _swap_key(s: dict):
@@ -138,7 +149,7 @@ def swap_search(state, cfg: Config, max_iter: int = 50, budget=None):
         if not accepted:
             break
         best = min(accepted, key=_swap_key)
-        state = best.pop('_state')
+        state = _tag_swap(state, best.pop('_state'), len(swaps) + 1)
         best.pop('_easy')
         swaps.append(best)
     return state, swaps, rejected or []

@@ -27,6 +27,13 @@ const {rebalanceHTML} = require(process.argv[2]);
 const rep = JSON.parse(require('fs').readFileSync(process.argv[3], 'utf8'));
 process.stdout.write(rebalanceHTML(rep));
 """
+REGION_RUNNER = """
+const {regionTargets} = require(process.argv[2]);
+const out = JSON.parse(require('fs').readFileSync(process.argv[3], 'utf8')).map(v => {
+  try { return {ok: regionTargets(v)}; } catch (e) { return {error: e.message}; }
+});
+process.stdout.write(JSON.stringify(out));
+"""
 
 
 def build(mode='aporte', amount=1_000_000, snapshot=None, **kw):
@@ -174,6 +181,86 @@ class RenderTests(unittest.TestCase):
         css = (ROOT / 'static' / 'style.css').read_text(encoding='utf-8')
         for n in (1, 2, 3, 4):
             self.assertRegex(css, rf'\.rb-f{n}\{{[^}}]*stroke-dasharray')
+
+    def test_ops_table_splits_return_and_targets(self):
+        """I6/R38: colunas de retorno esperado, ajuste de metas e melhora no objetivo."""
+        rep = build('realocacao', 0, snapshot=overvalued())
+        html = self.render(rep)
+        for col in ('Retorno esperado (R$ em H)', 'Ajuste de metas', 'Melhora no objetivo', 'Retorno do custo'):
+            self.assertIn(f'<th>{col}</th>', html.replace('&#36;', '$'))
+        self.assertNotIn('Ganho líquido esperado', html)
+        self.assertIn('ajuste de metas', html)  # na lista de trocas
+
+    def test_regions_without_targets_hide_target_and_band(self):
+        rep = build(snapshot=fx.snapshot(region_targets={}))
+        html = self.render(rep)
+        weights = html[html.index('id="rb-chart-weights"'):]
+        weights = weights[:weights.index('</svg>')]
+        classes = len(rep['after']['classes'])
+        self.assertEqual(weights.count('<title>Meta '), classes)  # só as classes têm meta
+        self.assertIn('sem metas regionais', weights)
+        with_targets = self.render(build())
+        w2 = with_targets[with_targets.index('id="rb-chart-weights"'):]
+        self.assertEqual(w2[:w2.index('</svg>')].count('<title>Meta '), classes + 3)
+
+    def test_waterfall_sell_lane_is_return_given_up(self):
+        """M9: a venda aparece como retorno que deixa de render (negativo), não como ganho."""
+        rep = build('realocacao', 0, snapshot=overvalued())
+        html = self.render(rep)
+        wf = html[html.index('id="rb-chart-waterfall"'):]
+        wf = wf[:wf.index('</svg>')]
+        self.assertIn('deixa de render', wf)
+        sell = next(o for o in rep['operations'] if o['side'] == 'sell')
+        base = sell['return_steps']['base']
+        self.assertIn(f'<title>Base: -{base:.2f}'.replace('.', ','), wf)
+
+    def test_ranking_not_applicable_outside_aporte(self):
+        for mode, amount, snap in (('realocacao', 0, overvalued()), ('resgate', 100_000, None)):
+            html = self.render(build(mode, amount, snapshot=snap))
+            self.assertIn('Não se aplica', html)
+            self.assertNotIn('Nenhum ativo foi considerado', html)
+
+    def test_cost_sources_listed_and_escaped(self):
+        rep = build()
+        rep['cost_sources']['iof']['title'] = EVIL
+        rep['cost_sources']['iof']['url'] = 'javascript:' + EVIL
+        html = self.render(rep)
+        self.assertIn('Fontes dos custos', html)
+        self.assertIn('Decreto nº 6.306/2007', html)
+        self.assertNotIn('<img', html)
+        self.assertNotIn('href="javascript', html)
+
+    def test_new_fields_are_escaped(self):
+        rep = build('realocacao', 0, snapshot=overvalued())
+        rep['swaps'][0]['sell']['ticker'] = EVIL
+        rep['swaps'][0]['buys'][0]['ticker'] = EVIL
+        rep['operations'][0]['return_delta'] = EVIL
+        rep['before']['regions'][0]['key'] = EVIL
+        html = self.render(rep)
+        self.assertNotIn('<img', html)
+
+    def test_region_targets_from_form(self):
+        """I5/R37: as três metas, todas vazias (sem metas) ou erro em português."""
+        cases = [{'US': '60', 'GLOBAL': '30', 'EM': '10'}, {'US': '', 'GLOBAL': '', 'EM': ''},
+                 {'US': '60', 'GLOBAL': '', 'EM': ''}, {'US': '60', 'GLOBAL': '30', 'EM': 'x'}]
+        with tempfile.TemporaryDirectory() as d:
+            runner, data = Path(d) / 'run.js', Path(d) / 'cases.json'
+            runner.write_text(REGION_RUNNER, encoding='utf-8')
+            data.write_text(json.dumps(cases), encoding='utf-8')
+            p = subprocess.run([NODE, str(runner), str(JS), str(data)], capture_output=True, text=True,
+                               encoding='utf-8', timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        self.assertEqual(out[0], {'ok': {'US': 60, 'GLOBAL': 30, 'EM': 10}})
+        self.assertEqual(out[1], {'ok': None})
+        self.assertIn('três metas', out[2]['error'])
+        self.assertIn('número', out[3]['error'])
+
+    def test_panel_sends_and_remembers_region_targets(self):
+        js = JS.read_text(encoding='utf-8')
+        for key in ('id="rb-region-${k}"', 'region_US', 'region_GLOBAL', 'region_EM', 'localStorage',
+                    'body.region_targets'):
+            self.assertIn(key, js)
 
     def test_rejects_unknown_version(self):
         html = self.render({'version': 2})

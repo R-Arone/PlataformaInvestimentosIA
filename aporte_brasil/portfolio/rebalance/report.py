@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from .. import portfolio_strategy
-from . import objective, portfolio, returns, risk
+from . import costs, objective, portfolio, returns, risk
 from .config import Config
 from .model import is_fixed_income
 
@@ -28,7 +28,10 @@ def _jsonable(v):
 
 def _premises(snapshot, cfg: Config) -> dict:
     return {'today': snapshot.today, 'horizon_years': cfg.horizon_years, 'iof_pct': cfg.iof_pct,
-            'spread_pct': dict(cfg.spread_pct), 'ir_pct': dict(cfg.ir_pct),
+            'iof_inbound_pct': cfg.iof_inbound_pct, 'spread_pct': dict(cfg.spread_pct),
+            'remittance_fixed_cents': dict(cfg.remittance_fixed_cents), 'b3_fee_pct': cfg.b3_fee_pct,
+            'brokerage_cents': cfg.brokerage_cents, 'ir_pct': dict(cfg.ir_pct),
+            'max_quote_age_days': cfg.max_quote_age_days, 'max_balance_age_days': cfg.max_balance_age_days,
             'br_exemption_cents': cfg.br_exemption_cents, 'class_band_pp': cfg.class_band_pp,
             'region_band_pp': cfg.region_band_pp, 'sell_min_ratio': cfg.sell_min_ratio,
             'sell_min_gain_cents': cfg.sell_min_gain_cents, 'min_hold_months': cfg.min_hold_months,
@@ -66,8 +69,10 @@ def _portfolio_view(state, cfg: Config) -> dict:
         'classes': [{'key': k, 'label': label, 'weight': cw.get(k, 0.0),
                      'target': snap.class_targets.get(k, 0.0), 'band': cfg.class_band_pp}
                     for k, label in portfolio_strategy.CLASSES.items()],
-        'regions': [{'key': k, 'weight': rw.get(k, 0.0), 'target': snap.region_targets.get(k, 0.0),
-                     'band': cfg.region_band_pp} for k in _REGION_KEYS],
+        # R37: sem metas regionais nao ha meta nem banda a mostrar (a regiao nao pesa no objetivo)
+        'regions': [{'key': k, 'weight': rw.get(k, 0.0),
+                     'target': snap.region_targets.get(k, 0.0) if snap.region_targets else None,
+                     'band': cfg.region_band_pp if snap.region_targets else None} for k in _REGION_KEYS],
         'risk': _risk_rows(state, cfg),
         'expected_return_pct': _expected_return_pct(state, cfg),
         'total': portfolio.total(state),
@@ -103,29 +108,46 @@ def _merge_tax_reason(into: dict, other: dict) -> None:
     a['crossed_exemption'] = a.get('crossed_exemption', False) or b.get('crossed_exemption', False)
 
 
-def _operations(before, final, cfg: Config) -> list:
+TARGET_TERMS = ('ClassDeviation', 'RegionDeviation', 'SoftRules')  # "ajuste de metas" (R38)
+
+
+def _operations(before, final, cfg: Config, swaps=()) -> list:
     """R26: agrega os passos por (lado, ativo, rota, plataforma), na ordem da 1a aparicao.
 
-    breakeven_h = (custo + IR) / (delta anual do retorno esperado) sobre as somas; fica None
-    quando o delta e <= 0, como nas vendas (o breakeven do par venda/compra esta em 'swaps').
+    R38: return_delta = delta do retorno esperado em H; targets_delta = delta dos termos de metas
+    (classe, regiao, regras suaves); gain_net = return_delta + targets_delta - custos - IR.
+    breakeven_h = (custo + IR) / (return_delta anual) sobre as somas; None quando <= 0. Passos de
+    uma troca (reason['swap']) usam o breakeven do par: entram os custos, IR e retorno de toda a
+    troca (venda incluida), somados aos dos passos proprios do grupo fora de trocas.
     """
     groups: dict = {}
     for row in _steps(before, final, cfg):
         key = (row['side'], row['asset_id'], row['route'], row['platform'])
+        swap = row['reason'].get('swap')
+        own = (0, 0) if swap else (row['cost'] + row['tax'], row['terms_delta']['ExpectedReturn'])
         g = groups.get(key)
         if g is None:
-            groups[key] = row
-            continue
-        for f in ('quantity', 'gross', 'cost', 'tax', 'gain_net', 'steps'):
-            g[f] += row[f]
-        for t, v in row['terms_delta'].items():
-            g['terms_delta'][t] += v
-        if g['side'] == 'sell':
-            _merge_tax_reason(g['reason'], row['reason'])
+            groups[key] = g = {**row, '_own': own, 'swap': []}
+        else:
+            for f in ('quantity', 'gross', 'cost', 'tax', 'gain_net', 'steps'):
+                g[f] += row[f]
+            for t, v in row['terms_delta'].items():
+                g['terms_delta'][t] += v
+            g['_own'] = (g['_own'][0] + own[0], g['_own'][1] + own[1])
+            if g['side'] == 'sell':
+                _merge_tax_reason(g['reason'], row['reason'])
+        if swap and swap not in g['swap']:
+            g['swap'].append(swap)
     out = []
     for g in groups.values():
-        annual = g['terms_delta']['ExpectedReturn'] / cfg.horizon_years
-        g['breakeven_h'] = (g['cost'] + g['tax']) / annual if annual > 0 else None
+        cost, ret = g.pop('_own')
+        for n in g['swap']:
+            sw = swaps[n - 1]
+            cost, ret = cost + sw['cost'], ret + sw['return_delta']
+        annual = ret / cfg.horizon_years
+        g['breakeven_h'] = cost / annual if annual > 0 else None
+        g['return_delta'] = g['terms_delta']['ExpectedReturn']
+        g['targets_delta'] = sum(g['terms_delta'][t] for t in TARGET_TERMS)
         del g['asset_id']
         out.append(g)
     return out
@@ -199,7 +221,7 @@ def build(snapshot, cfg: Config, result: dict, mode: str, profile: str, inputs: 
     inputs = {'mode': mode, 'amount_cents': 0, 'asset_id': None, 'quantity': None, 'keep_cash': False,
               'allow_reallocation': False, **(inputs or {})}
     before = portfolio.initial(snapshot, 0)  # sem o caixa do aporte (R25)
-    ops = _operations(before, final, cfg)
+    ops = _operations(before, final, cfg, result.get('swaps', []))
     parked = sum(o.gross_cents + o.cost_cents for o in final.ops
                  if o.reason.get('kind') == 'caixa_sem_oportunidade')
     warnings = list(dict.fromkeys([*result.get('warnings', []), *objective.warnings(final),
@@ -207,7 +229,8 @@ def build(snapshot, cfg: Config, result: dict, mode: str, profile: str, inputs: 
     return _jsonable({
         'version': VERSION, 'mode': mode, 'profile': profile, 'inputs': inputs,
         'generated_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-        'premises': _premises(snapshot, cfg), 'operations': ops,
+        'premises': _premises(snapshot, cfg), 'cost_sources': copy.deepcopy(costs.COST_SOURCES),
+        'operations': ops,
         'swaps': result.get('swaps', []), 'considered': result.get('ranking', []),
         'before': _portfolio_view(before, cfg), 'after': _portfolio_view(final, cfg),
         'taxes': {'total': sum(o.tax_cents for o in final.ops),

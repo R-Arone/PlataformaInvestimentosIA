@@ -14,7 +14,7 @@ import test_app as baseline
 from test_long_term import LocalApp, asset
 from aporte_brasil.market import recommendation_signals
 from aporte_brasil.portfolio import portfolio_strategy
-from aporte_brasil.portfolio.rebalance import adapter, config, portfolio
+from aporte_brasil.portfolio.rebalance import adapter, config, objective, portfolio
 
 app = baseline.app
 DAY = LocalApp.today()
@@ -61,6 +61,13 @@ def local_app(macro=True, fixed=None):
                       valuation_cases={r['ticker']: {'saved_at': local.now()} for r in rows})
     local.data['allocation'] = portfolio_strategy.allocation(rows, fixed, cfg, local.age)
     return local
+
+
+def options(local, data):
+    """Config e argumentos de search.run como o adaptador os monta a partir do pedido."""
+    inp = adapter._inputs(local, data)
+    return adapter._config(inp), {k: inp[k] for k in ('mode', 'amount_cents', 'asset_id', 'quantity', 'keep_cash',
+                                                      'allow_reallocation', 'profile')}
 
 
 def by_ticker(snapshot):
@@ -355,22 +362,24 @@ class SnapshotTests(unittest.TestCase):
     def test_region_targets_from_request(self):
         s = adapter.snapshot_from_app(local_app(), {'amount': 1000, 'region_targets': {'US': 60, 'GLOBAL': 30, 'EM': 10}})
         self.assertEqual(s.region_targets, {'US': 60.0, 'GLOBAL': 30.0, 'EM': 10.0})
-        cfg, _ = adapter.options(local_app(), {'amount': 1000})
-        self.assertEqual(cfg.lambda_region, 0)  # sem metas regionais, o desvio por região não pesa
-        cfg, _ = adapter.options(local_app(), {'amount': 1000, 'region_targets': {'US': 100}})
+        # R37/M2: sem metas o próprio RegionDeviation vale 0; a config não muda (CLI e app iguais)
+        cfg, _ = options(local_app(), {'amount': 1000})
         self.assertEqual(cfg.lambda_region, config.Config().lambda_region)
+        s = adapter.snapshot_from_app(local_app(), {'amount': 1000})
+        self.assertEqual(s.region_targets, {})
+        self.assertEqual(objective.RegionDeviation().value(portfolio.initial(s, 0), cfg), 0)
 
 
 class OptionsTests(unittest.TestCase):
     def test_valid_options(self):
-        cfg, opts = adapter.options(local_app(), {'mode': 'venda_dirigida', 'asset_id': 1, 'quantity': 5,
+        cfg, opts = options(local_app(), {'mode': 'venda_dirigida', 'asset_id': 1, 'quantity': 5,
                                                    'keep_cash': True, 'profile': 'conservador',
                                                    'overrides': {'horizon_years': 4}})
         self.assertEqual(cfg.horizon_years, 4)
         self.assertEqual(opts, {'mode': 'venda_dirigida', 'amount_cents': 0, 'asset_id': 1,
                                 'quantity': Decimal('5'), 'keep_cash': True, 'allow_reallocation': False,
                                 'profile': 'conservador'})
-        _, opts = adapter.options(local_app(), {'amount': 1234.567})
+        _, opts = options(local_app(), {'amount': 1234.567})
         self.assertEqual((opts['mode'], opts['amount_cents']), ('aporte', 123457))
 
     def test_invalid_options(self):
@@ -385,12 +394,12 @@ class OptionsTests(unittest.TestCase):
             {'carry_losses': {'fii': -1}}, {'month_sales_br': -1})]
         for data in cases:
             with self.subTest(data=data), self.assertRaises(ValueError) as ctx:
-                adapter.options(local_app(), data)
+                options(local_app(), data)
             self.assertTrue(str(ctx.exception))
         with self.assertRaisesRegex(ValueError, 'Venda dirigida exige o ativo'):
-            adapter.options(local_app(), {'mode': 'venda_dirigida', 'quantity': 1})
+            options(local_app(), {'mode': 'venda_dirigida', 'quantity': 1})
         with self.assertRaisesRegex(ValueError, 'inválid'):
-            adapter.options(local_app(), [])
+            options(local_app(), [])
 
     def test_unknown_asset_and_missing_targets(self):
         with self.assertRaisesRegex(ValueError, 'Ativo'):

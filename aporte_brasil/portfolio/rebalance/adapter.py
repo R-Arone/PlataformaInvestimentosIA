@@ -121,17 +121,9 @@ def _inputs(app, data) -> dict:
 
 
 def _config(inp) -> config.Config:
-    overrides = dict(inp['overrides'])
-    if not inp['region_targets']:
-        overrides['lambda_region'] = 0  # sem metas regionais não há desvio a medir
-    return config.load(inp['profile'], overrides)
-
-
-def options(app, data) -> tuple[config.Config, dict]:
-    """Config do perfil + argumentos de search.run (e o perfil) a partir do pedido."""
-    inp = _inputs(app, data)
-    return _config(inp), {k: inp[k] for k in ('mode', 'amount_cents', 'asset_id', 'quantity', 'keep_cash',
-                                               'allow_reallocation', 'profile')}
+    """Config do perfil com as sobrescritas do pedido. Sem metas regionais o RegionDeviation já
+    vale 0 (R37), então nada muda aqui."""
+    return config.load(inp['profile'], inp['overrides'])
 
 
 # ---- leitura do estado ------------------------------------------------------------

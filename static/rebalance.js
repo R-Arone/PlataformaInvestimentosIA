@@ -34,9 +34,12 @@
   function chartWeights(r) {
     const id = 'rb-chart-weights', label = 'Pesos antes e depois por classe, região e risco';
     const b = r.before || {}, a = r.after || {};
+    // meta e banda so quando existem (R37: sem metas regionais a regiao nao pesa no objetivo)
+    const goal = x => (x.target == null || x.band == null ? null : [num(x.target) - num(x.band), num(x.target) + num(x.band), num(x.target)]);
+    const regions = objs(b.regions);
     const sections = [
-      ['Classes', objs(b.classes), objs(a.classes), x => x.label || x.key, x => [x.target - x.band, x.target + x.band, x.target]],
-      ['Regiões', objs(b.regions), objs(a.regions), x => REGION_LABEL[x.key] || x.key, x => [x.target - x.band, x.target + x.band, x.target]],
+      ['Classes', objs(b.classes), objs(a.classes), x => x.label || x.key, goal],
+      [regions.length && regions.every(x => x.target == null) ? 'Regiões · sem metas regionais (não pesam no objetivo)' : 'Regiões', regions, objs(a.regions), x => REGION_LABEL[x.key] || x.key, goal],
       ['Risco', objs(b.risk), objs(a.risk), x => RISK_LABEL[x.key] || x.key, x => (x.min == null && x.max == null ? null : [x.min ?? 0, x.max ?? 100, null])],
     ];
     const X0 = 170, W = 520, ROW = 30, HEAD = 26;
@@ -107,9 +110,10 @@
     if (!all.length) return empty(id, label, 'Sem operações para decompor o retorno esperado.');
     const ops = [...all].sort((a, b) => num(b.gross) - num(a.gross)).slice(0, 8);
     const lanes = ops.map(o => {
-      const rs = o.return_steps, g = num(o.gross) || 1;
+      const rs = o.return_steps, g = num(o.gross) || 1, sign = o.side === 'sell' ? -1 : 1;
       const costPp = (num(o.cost) + num(o.tax)) / g * 100 / H;
-      const segs = [{ n: 'Base', d: num(rs.base), base: true }, ...objs(rs.steps).map(s => ({ n: s.label, d: num(s.pp) })), { n: 'Custos e IR (÷ horizonte)', d: -costPp }];
+      // venda: o retorno do ativo vendido sai da carteira (negativo), e os custos tambem pesam
+      const segs = [{ n: 'Base', d: sign * num(rs.base), base: true }, ...objs(rs.steps).map(s => ({ n: s.label, d: sign * num(s.pp) })), { n: 'Custos e IR (÷ horizonte)', d: -costPp }];
       let cur = 0;
       segs.forEach(s => { s.from = s.base ? 0 : cur; s.to = s.from + s.d; cur = s.to; });
       return { o, segs, net: cur };
@@ -137,7 +141,7 @@
         const cls = s.base ? 'rb-wf-base' : s.d >= 0 ? 'rb-wf-up' : 'rb-wf-down';
         body += `<rect x="${x1}" y="${y}" width="${Math.max(1.5, x2 - x1)}" height="18" class="${cls}"><title>${esc(s.n)}: ${s.base ? pct(s.d, 2) : pp(s.d)}</title></rect>`;
       });
-      body += `<text x="${sx(l.net) + 6}" y="${y + 13}" class="rb-t-small rb-t-strong">${esc(pct(l.net, 2))} a.a.</text>`;
+      body += `<text x="${sx(Math.max(0, l.net)) + 6}" y="${y + 13}" class="rb-t-small rb-t-strong">${esc(pct(l.net, 2))} a.a.${l.o.side === 'sell' ? ' que deixa de render' : ''}</text>`;
       body += l.lines.map((t, j) => `<text x="${X0}" y="${y + 33 + j * LINE}" class="rb-t-small">${esc(t)}</text>`).join('');
     });
     const note = all.length > ops.length ? `Mostrando as ${ops.length} maiores de ${all.length} operações.` : '';
@@ -149,6 +153,9 @@
   function chartRanking(r) {
     const id = 'rb-chart-ranking', label = 'Ranking dos ativos considerados';
     const rows = objs(r.considered);
+    const na = { realocacao: 'Não se aplica à realocação: as compras saem das trocas (veja Trocas aceitas).', resgate: 'Não se aplica ao resgate: não há compras.' };
+    if (!rows.length && na[r.mode]) return empty(id, label, na[r.mode]);
+    if (!rows.length && r.mode === 'venda_dirigida' && r.inputs && r.inputs.keep_cash) return empty(id, label, 'Não se aplica: o caixa da venda foi mantido.');
     if (!rows.length) return empty(id, label, 'Nenhum ativo foi considerado.');
     const ok = rows.filter(x => !x.blocked).sort((a, b) => num(b.gain_per_real) - num(a.gain_per_real));
     const shown = [...ok, ...rows.filter(x => x.blocked)].slice(0, 20);
@@ -189,9 +196,12 @@
     const rows = ops.map(o => {
       const im = o.reason && o.reason.imposto;
       const why = im ? `<small>${im.exempt ? 'Isento (vendas do mês abaixo do limite)' : 'Ganho ' + esc(brl(im.gain_cents)) + ', tributável ' + esc(brl(im.taxable_cents))}${im.crossed_exemption ? ' · cruza a isenção' : ''}</small>` : '';
-      return `<tr><td><span class="tag ${o.side === 'buy' ? 'good' : 'warn'}">${esc(SIDE[o.side] || o.side)}</span></td><td><b>${esc(o.ticker)}</b>${why}</td><td>${esc(routeLabel(o.route, o.platform))}</td><td>${esc(qty(o.quantity))}</td><td>${esc(brl(o.gross))}</td><td>${esc(brl(o.cost))}</td><td>${esc(brl(o.tax))}</td><td>${esc(brl(o.gain_net))}</td><td>${esc(years(o.breakeven_h))}</td></tr>`;
+      const td = o.terms_delta && typeof o.terms_delta === 'object' ? o.terms_delta : {};
+      const ret = o.return_delta ?? td.ExpectedReturn, adj = o.targets_delta ?? (num(td.ClassDeviation) + num(td.RegionDeviation) + num(td.SoftRules));
+      const pair = arr(o.swap).length ? '<small>troca: inclui a venda</small>' : '';
+      return `<tr><td><span class="tag ${o.side === 'buy' ? 'good' : 'warn'}">${esc(SIDE[o.side] || o.side)}</span></td><td><b>${esc(o.ticker)}</b>${why}</td><td>${esc(routeLabel(o.route, o.platform))}</td><td>${esc(qty(o.quantity))}</td><td>${esc(brl(o.gross))}</td><td>${esc(brl(o.cost))}</td><td>${esc(brl(o.tax))}</td><td>${esc(brl(ret))}</td><td>${esc(brl(adj))}</td><td>${esc(brl(o.gain_net))}</td><td>${esc(years(o.breakeven_h))}${pair}</td></tr>`;
     }).join('');
-    return `<div class="table-wrap"><table class="rb-table"><thead><tr><th>Lado</th><th>Ativo</th><th>Rota</th><th>Quantidade</th><th>Valor</th><th>Custo</th><th>IR</th><th>Ganho líquido esperado</th><th>Retorno do custo</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    return `<div class="table-wrap"><table class="rb-table"><thead><tr><th>Lado</th><th>Ativo</th><th>Rota</th><th>Quantidade</th><th>Valor</th><th>Custo</th><th>IR</th><th>Retorno esperado (R$ em H)</th><th>Ajuste de metas</th><th>Melhora no objetivo</th><th>Retorno do custo</th></tr></thead><tbody>${rows}</tbody></table></div><p class="form-hint">Melhora no objetivo = retorno esperado no horizonte + ajuste de metas (aproximação das metas de classe e região, em reais equivalentes) − custos − IR. Não é dinheiro a receber.</p>`;
   }
 
   function swapsBlock(r) {
@@ -199,7 +209,7 @@
     if (!sw.length) return '';
     return `<h3 class="rb-sub">Trocas aceitas</h3><ul class="rb-list">${sw.map(s => {
       const to = [...new Set(objs(s.buys).map(b => b.ticker))].map(esc).join(', ') || 'caixa';
-      return `<li>Vender ${esc(s.sell && s.sell.ticker)} (${esc(brl(s.sell && s.sell.gross))}, IR ${esc(brl(s.sell && s.sell.tax))}) para comprar ${to} · custo total ${esc(brl(s.cost))} · retorno do custo em ${esc(years(s.breakeven_h))}</li>`;
+      return `<li>Vender ${esc(s.sell && s.sell.ticker)} (${esc(brl(s.sell && s.sell.gross))}, IR ${esc(brl(s.sell && s.sell.tax))}) para comprar ${to} · custo total ${esc(brl(s.cost))} · retorno esperado ${esc(brl(s.return_delta))} em H · ajuste de metas ${esc(brl(s.targets_delta))} · retorno do custo em ${esc(years(s.breakeven_h))}</li>`;
     }).join('')}</ul>`;
   }
 
@@ -216,9 +226,33 @@
     return `<h3 class="rb-sub">Caixa</h3><p class="rb-cash"><b>${esc(brl(c.amount))}</b>${c.reason ? ' · ' + esc(c.reason) : ''}${extra}</p>`;
   }
 
+  function sourcesBlock(r) {
+    const p = r.premises && typeof r.premises === 'object' ? r.premises : {};
+    const src = r.cost_sources && typeof r.cost_sources === 'object' ? Object.values(r.cost_sources).filter(x => x && typeof x === 'object') : [];
+    const sp = p.spread_pct && typeof p.spread_pct === 'object' ? p.spread_pct : {};
+    const line = `IOF na ida ${pct(p.iof_pct, 2)} · na volta ${pct(p.iof_inbound_pct, 2)} · spread Inter ${pct(sp.inter, 2)} · XP ${pct(sp.xp, 2)} · B3 ${pct(p.b3_fee_pct, 2)} por lado`;
+    if (!src.length) return '';
+    return `<details class="rb-sources"><summary>Fontes dos custos e premissas</summary><p class="form-hint">${esc(line)}</p><ul class="rb-list">${src.map(x => `<li><b>${esc(x.title)}</b><small>conferido em ${esc(x.checked)} · ${esc(x.url)}</small><small>${esc(x.note)}</small></li>`).join('')}</ul></details>`;
+  }
+
   function summary(r) {
     const b = r.before || {}, a = r.after || {};
-    return `<div class="rb-cards"><div class="rb-card"><span>Modo</span><b>${esc(MODE_LABEL[r.mode] || r.mode)}</b><small>perfil ${esc(r.profile)}</small></div><div class="rb-card"><span>Retorno esperado</span><b>${esc(pct(b.expected_return_pct, 2))} → ${esc(pct(a.expected_return_pct, 2))}</b><small>ao ano, antes → depois</small></div><div class="rb-card"><span>Patrimônio</span><b>${esc(brl(b.total))} → ${esc(brl(a.total))}</b><small>inclui o caixa</small></div><div class="rb-card"><span>IR e custos</span><b>${esc(brl(num(r.taxes && r.taxes.total) + objs(r.operations).reduce((s, o) => s + num(o.cost), 0)))}</b><small>estimativa</small></div></div>`;
+    return `<div class="rb-cards"><div class="rb-card"><span>Modo</span><b>${esc(MODE_LABEL[r.mode] || r.mode)}</b><small>perfil ${esc(r.profile)}</small></div><div class="rb-card"><span>Retorno esperado</span><b>${esc(pct(b.expected_return_pct, 2))} → ${esc(pct(a.expected_return_pct, 2))}</b><small>ao ano, antes → depois</small></div><div class="rb-card"><span>Patrimônio</span><b>${esc(brl(b.total))} → ${esc(brl(a.total))}</b><small>${r.mode === 'resgate' ? 'inclui o caixa levantado' : 'inclui o caixa'}</small></div><div class="rb-card"><span>IR e custos</span><b>${esc(brl(num(r.taxes && r.taxes.total) + objs(r.operations).reduce((s, o) => s + num(o.cost), 0)))}</b><small>estimativa</small></div></div>`;
+  }
+
+  // Metas regionais do formulario (R37): as tres preenchidas, ou todas vazias (sem metas -> null).
+  function regionTargets(values) {
+    const v = values || {}, keys = Object.keys(REGION_LABEL), raw = keys.map(k => String(v[k] ?? '').trim());
+    if (raw.every(x => x === '')) return null;
+    if (raw.some(x => x === '')) throw new Error('Preencha as três metas regionais (EUA, Global e Emergentes) ou deixe todas vazias.');
+    const out = {};
+    keys.forEach((k, i) => {
+      const n = Number(raw[i].replace(',', '.'));
+      if (!isFinite(n) || n < 0 || n > 100) throw new Error('Meta regional precisa ser um número de 0 a 100.');
+      out[k] = n;
+    });
+    if (Math.abs(Object.values(out).reduce((t, x) => t + x, 0) - 100) > 1e-6) throw new Error('A soma das metas regionais deve ser 100%.');
+    return out;
   }
 
   const INVALID = '<p class="rb-warn" role="alert">Relatório inválido ou de versão não suportada.</p>';
@@ -236,7 +270,7 @@
       + `<h3 class="rb-sub">Retorno esperado por operação</h3>${chartWaterfall(r)}`
       + `<h3 class="rb-sub">Ranking dos candidatos</h3>${chartRanking(r)}`
       + `<h3 class="rb-sub">Custos, IR e isenção do mês</h3>${chartTaxes(r)}`
-      + `<h3 class="rb-sub">Operações</h3>${opsTable(r)}${swapsBlock(r)}${thesisBlock(r)}${cashBlock(r)}`
+      + `<h3 class="rb-sub">Operações</h3>${opsTable(r)}${swapsBlock(r)}${thesisBlock(r)}${cashBlock(r)}${sourcesBlock(r)}`
       + `<p class="rb-disclaimer">${esc(DISCLAIMER)}</p></div>`;
   }
 
@@ -245,9 +279,13 @@
     let report = null, open = false, error = '';
     const w = window, q = s => document.querySelector(s);
     const options = (list, cur) => list.map(([v, t]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(t)}</option>`).join('');
+    const STORE = 'rb-region-targets';
+    const saved = () => { try { const v = JSON.parse(w.localStorage.getItem(STORE) || 'null'); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+    const remember = t => { try { if (t) w.localStorage.setItem(STORE, JSON.stringify(t)); else w.localStorage.removeItem(STORE); } catch (e) { /* sem armazenamento local */ } };
 
     function panel() {
       const assets = (typeof S !== 'undefined' && S && S.assets ? S.assets : []).map(a => [String(a.id), a.ticker]);
+      const rt = saved(), region = k => `<div class="field"><label for="rb-region-${k}">Meta ${esc(REGION_LABEL[k])} (% do internacional)</label><input id="rb-region-${k}" name="region_${k}" type="number" step="0.1" min="0" max="100" inputmode="decimal" value="${esc(typeof rt[k] === 'number' ? rt[k] : '')}"></div>`;
       return `<details class="panel rb-panel" id="rb-panel"${open ? ' open' : ''}><summary><b>Busca de aportes (simulação)</b></summary>
 <p class="form-hint">Procura onde colocar o dinheiro novo (ou trocar posições) pesando retorno esperado, custos, IR e suas metas. Também lê um relatório gerado pelo comando <code>tools/rebalance_sim.py</code>.</p>
 <form id="rb-form"><div class="form-grid">
@@ -257,7 +295,8 @@
 <div class="field"><label for="rb-asset">Ativo (venda dirigida)</label><select id="rb-asset" name="asset_id"><option value="">—</option>${options(assets, '')}</select></div>
 <div class="field"><label for="rb-qty">Quantidade (venda dirigida)</label><input id="rb-qty" name="quantity" type="number" step="any" min="0" inputmode="decimal"></div>
 <div class="field"><label class="check"><input type="checkbox" name="keep_cash">Manter o caixa da venda</label><label class="check"><input type="checkbox" name="allow_reallocation">Permitir realocação (vender para comprar)</label></div>
-</div><div class="form-error" role="alert" id="rb-error"${error ? ' style="display:block"' : ''}>${esc(error)}</div>
+${Object.keys(REGION_LABEL).map(region).join('')}
+</div><p class="form-hint">Metas regionais: as três somando 100%, lembradas neste navegador. Vazias, a região não pesa no objetivo.</p><div class="form-error" role="alert" id="rb-error"${error ? ' style="display:block"' : ''}>${esc(error)}</div>
 <div class="actions"><button class="button" type="submit">Simular</button><button class="button secondary" type="button" id="rb-import">Importar JSON</button><input type="file" id="rb-file" accept="application/json,.json" hidden></div></form>
 <div id="rb-result" aria-live="polite">${report ? rebalanceHTML(report) : ''}</div></details>`;
     }
@@ -270,6 +309,10 @@
       if (d.amount !== '') body.amount = Number(d.amount);
       if (d.asset_id) body.asset_id = Number(d.asset_id);
       if (d.quantity !== '') body.quantity = Number(d.quantity);
+      let targets;
+      try { targets = regionTargets({ US: d.region_US, GLOBAL: d.region_GLOBAL, EM: d.region_EM }); } catch (ex) { fail(ex.message); return; }
+      remember(targets);
+      if (targets) body.region_targets = targets;
       const btn = f.querySelector('button[type=submit]');
       btn.disabled = true;
       try { show(await api('/api/allocation/rebalance-search', body)); } catch (ex) { fail(ex.message); } finally { btn.disabled = false; }
@@ -291,6 +334,6 @@
     });
   }
 
-  if (typeof module !== 'undefined' && module.exports) module.exports = { rebalanceHTML };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { rebalanceHTML, regionTargets };
   if (typeof window !== 'undefined' && typeof document !== 'undefined') wire();
 })();
