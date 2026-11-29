@@ -75,10 +75,15 @@ def _trial(state, base: dict, guard_floor: int, position, cfg: Config, budget=No
     trial, _ = search.greedy_buy(sold, cfg, exclude_issuers=frozenset({asset.issuer}),
                                  divisor=cfg.swap_step_divisor, budget=budget, cap=cap)
     new_ops = trial.ops[len(state.ops):]
-    if cap.binding and flags is not None:
-        flags['swap_cap'] = cap.message
     if len(new_ops) == 1:
-        return None, NO_DESTINATION  # sem compra nenhuma o limite (n > 0) nunca e a causa
+        if cap.reached(sold):  # D5: o limite so e a causa se, sem ele, a troca teria destino
+            free, _ = search.greedy_buy(sold, cfg, exclude_issuers=frozenset({asset.issuer}),
+                                        divisor=cfg.swap_step_divisor, budget=budget, cap=search.Cap(0))
+            if len(free.ops) > len(sold.ops):
+                if flags is not None:
+                    flags['swap_cap'] = cap.message
+                return None, cap.message
+        return None, NO_DESTINATION
     violations = rules.check(state, trial, cfg, denominator=portfolio.invested(state))  # R22
     after = objective.score(trial, cfg)
     cost = sum(o.cost_cents + o.tax_cents for o in new_ops)

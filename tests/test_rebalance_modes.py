@@ -284,14 +284,42 @@ class MaxAssetsSwapTests(unittest.TestCase):
             self.assertLessEqual(len(search.bought_assets(r['state'], first_sell)), n, n)
             self.assertLessEqual(len({o.asset_id for o in r['state'].ops[:first_sell] if o.side == 'buy'}), 3)
 
-    def test_swap_cap_warning_names_the_limit(self):
+    def test_trial_blocked_only_by_the_cap_reports_the_cap(self):
+        """Com o limite ja atingido na fase, uma troca cujo unico destino e um ativo novo mostra o
+        limite (e o aviso), nao 'sem destino'; sem o limite ela aconteceria."""
+        s = overvalued()
+        st = portfolio.initial(s, 0)
+        pos = next(p for p in modes._positions(st, CFG) if p[0].id == fx.T0023)
+        base, floor = objective.score(st, CFG), -10**12
         cfg = config.load(overrides={'horizon_years': 10, 'max_swap_new_assets': 1})
-        r = search.run(overvalued(), cfg, 'realocacao')
-        self.assertIn('Limite de 1 ativos nas trocas atingido; algumas trocas ficaram limitadas', r['warnings'])
-        free = search.run(overvalued(), config.load(overrides={'horizon_years': 10}), 'realocacao')
-        self.assertFalse([w for w in free['warnings'] if 'Limite' in w])
+        st1 = portfolio.buy(st, fx.CDB01, 'offer', None, Decimal(100), cfg)  # um ativo ja comprado na fase
+        flags = {}
+        swap, reason = modes._trial(st1, base, floor, pos, cfg, since=0, flags=flags)
+        self.assertIsNone(swap)
+        self.assertEqual(reason, 'Limite de 1 ativos nas trocas')
+        self.assertEqual(flags, {'swap_cap': 'Limite de 1 ativos nas trocas'})
+        free = config.load(overrides={'horizon_years': 10, 'max_swap_new_assets': 0})
+        flags = {}
+        _swap, reason = modes._trial(st1, base, floor, pos, free, since=0, flags=flags)
+        self.assertNotEqual(reason, modes.NO_DESTINATION)
+        self.assertEqual(flags, {})
 
-    def test_aporte_cap_warning_and_swap_cap_default_unlimited(self):
+    def test_no_cap_flag_when_trial_has_no_destination_anyway(self):
+        s = snap({'T0023', 'TESOURO-SELIC'})
+        st = portfolio.initial(s, 0)
+        pos = next(p for p in modes._positions(st, CFG, recent=True) if p[0].id == fx.T0023)
+        flags = {}
+        _swap, reason = modes._trial(st, objective.score(st, CFG), -10**12, pos,
+                                     config.load(overrides={'max_swap_new_assets': 1}), since=0, flags=flags)
+        self.assertEqual(flags, {})
+        self.assertNotIn('Limite', reason or '')
+
+    def test_swap_search_warns_only_when_swaps_were_limited(self):
+        flags = {}
+        modes.swap_search(portfolio.initial(overvalued(), 0), config.load(overrides={'horizon_years': 10}), flags=flags)
+        self.assertEqual(flags, {})
+
+    def test_swap_limit_defaults_and_bounds(self):
         self.assertEqual(CFG.max_swap_new_assets, 0)
         with self.assertRaisesRegex(ValueError, 'max_swap_new_assets'):
             config.load(overrides={'max_swap_new_assets': -1})
