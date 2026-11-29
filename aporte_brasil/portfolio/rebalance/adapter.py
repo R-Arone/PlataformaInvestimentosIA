@@ -9,6 +9,7 @@ from decimal import ROUND_HALF_UP, Decimal
 import math
 import statistics
 
+from aporte_brasil.company import stock_fundamentals
 from aporte_brasil.portfolio import holdings, investment_exposure, investment_risk, long_term
 from . import config, modes, portfolio, report, search
 from .model import Asset, Position, Route, Snapshot
@@ -259,6 +260,25 @@ def _sector(a, typ, meta) -> str:
     return key
 
 
+_COMPANY_TYPES = ('bdr', 'foreign', 'global_stock')
+
+
+def _issuer(a) -> str:
+    """I2/R34: BDR vinculado e ação direta da mesma empresa dividem o emissor 'company:SÍMBOLO@BOLSA'.
+
+    Usa o vínculo do BDR já salvo (stock_fundamentals.bdr_listing) e a identidade da ação no
+    exterior, a mesma conta de app.py ao validar a cotação da empresa do BDR; nada de rede. Sem
+    vínculo ou com identidade inválida, fica o emissor do long_term ('asset:id').
+    """
+    if a.get('asset_type') in _COMPANY_TYPES:
+        try:
+            ticker, market = stock_fundamentals.research_identity(a)
+            return f'company:{stock_fundamentals.symbol(ticker, market)}@{market}'
+        except (ValueError, KeyError, TypeError):
+            pass
+    return long_term.issuer(a)
+
+
 def _market_asset(app, a, state, opts, classes, inp, warnings) -> Asset:
     typ = a.get('asset_type', 'stock')
     route_key = _ROUTES.get(typ, 'b3')
@@ -280,7 +300,7 @@ def _market_asset(app, a, state, opts, classes, inp, warnings) -> Asset:
     price_row, ai = row['price'], row['ai']
     discount = price_row.get('discount') if price_row['reading'].get('score') is not None else None
     return Asset(
-        id=a['id'], ticker=a['ticker'], issuer=long_term.issuer(a), asset_class=cls, region=region,
+        id=a['id'], ticker=a['ticker'], issuer=_issuer(a), asset_class=cls, region=region,
         sector=_sector(a, typ, meta), product=_PRODUCTS.get(typ, 'Ação B3'), routes=routes,
         positions=tuple(positions), quality=row['quality'],
         discount=round(discount, 4) if _numeric(discount) else None, critical_fail=_critical(a),

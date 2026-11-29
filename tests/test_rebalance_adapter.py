@@ -211,6 +211,42 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(sell['tax'], 1500)
         self.assertEqual((sell['reason']['imposto']['category'], sell['reason']['imposto']['rate_pct']), ('br_common', 15))
 
+    def _twins(self, link=True):
+        """Ação americana direta XFAKE e o BDR XFAK34 vinculado a ela (fictícios)."""
+        local = local_app()
+        direct = held(asset(5, typ='foreign', ticker='XFAKE', sector='Tecnologia'), 2, 500, institution='Inter')
+        bdr = held(asset(6, typ='bdr', ticker='XFAK34', sector='Tecnologia'), 40, 50)
+        if link:
+            bdr['bdr_listing'] = json.dumps({'symbol': 'XFAKE', 'market': 'US', 'currency': 'USD',
+                                             'source_url': 'https://example.com/xfake', 'asof': DAY.isoformat()})
+        for row in (direct, bdr):
+            row['exposure'] = {'scope': 'US', 'asset_class': 'equity', 'focus': 'sector', 'profiles': []}
+            row.pop('company_research')
+        local.data['assets'] += [direct, bdr]
+        local.data['allocation'] = portfolio_strategy.allocation(local.data['assets'], local.data['fixed'],
+                                                                 local.data['settings'], local.age)
+        return local
+
+    def test_bdr_and_underlying_share_issuer(self):
+        """I2/R34: o BDR vinculado e a ação direta são um só emissor nos limites e nas trocas."""
+        s = adapter.snapshot_from_app(self._twins(), {'amount': 1000})
+        a = by_ticker(s)
+        self.assertEqual(a['XFAKE'].issuer, a['XFAK34'].issuer)
+        self.assertEqual(a['XFAKE'].issuer, 'company:XFAKE@US')
+        weights = portfolio.weights(portfolio.initial(s, 0), 'issuer')
+        self.assertNotIn('asset:6', weights)
+        self.assertIn('company:XFAKE@US', weights)
+        # sem vínculo o BDR segue como emissor próprio (não se adivinha a empresa pelo ticker)
+        b = by_ticker(adapter.snapshot_from_app(self._twins(link=False), {'amount': 1000}))
+        self.assertEqual(b['XFAK34'].issuer, 'asset:6')
+        self.assertNotEqual(b['XFAK34'].issuer, b['XFAKE'].issuer)
+
+    def test_swap_never_sells_one_twin_to_buy_the_other(self):
+        rep = adapter.run(self._twins(), {'mode': 'realocacao'})
+        for sw in rep['swaps']:
+            if sw['sell']['ticker'] in ('XFAKE', 'XFAK34'):
+                self.assertFalse({b['ticker'] for b in sw['buys']} & {'XFAKE', 'XFAK34'})
+
     def test_ai_score_maps_to_bayes(self):
         signal = dict(available=True, score=80, models=[], reason='', horizon=20)
         with patch.object(recommendation_signals, 'ai', return_value=signal):
