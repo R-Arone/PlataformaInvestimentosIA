@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from decimal import Decimal
 
 from aporte_brasil.portfolio.rebalance import config, objective, portfolio, search
@@ -107,7 +108,9 @@ class GreedyTests(unittest.TestCase):
         self.assertEqual(ranking[0]['blocked'], search.BLOCK_CASH_NEXT)
 
     def test_single_remittance_fixed_fee(self):
-        cfg = config.load(overrides={'remittance_fixed_cents': {'inter': 5000, 'xp': 5000}})
+        # lambda_corr 0: teste da tarifa. Com um ativo so, a forma de variancia (D9) cobra lambda_corr por
+        # real comprado, e com a tarifa fixa de 10% sobre o 1o bilhete a compra deixaria de ter ganho.
+        cfg = config.load(overrides={'remittance_fixed_cents': {'inter': 5000, 'xp': 5000}, 'lambda_corr': 0.0})
         s = snap({'EXT01'}, class_targets=INTL_ONLY)
         s = fx.replace(s, assets=tuple(fx.replace(a, routes=tuple(r for r in a.routes if r.key == 'direct'))
                                        for a in s.assets))
@@ -136,6 +139,114 @@ class GreedyTests(unittest.TestCase):
         self.assertEqual(sum(len(a.routes) for a in fx.snapshot().assets), len(moves))
         for op, why in moves:
             self.assertTrue((op is None) != (why is None))
+
+
+NATIONAL_ONLY = {'rf': 0.0, 'national': 100.0, 'international': 0.0, 'fii': 0.0, 'crypto': 0.0, 'other': 0.0}
+
+
+def snap_many(extra=6, **kw):
+    """Carteira com `extra` acoes nacionais novas (emissores e setores distintos, sem posicao)."""
+    s = fx.snapshot(**{'asset_limit_pct': 15.0, 'class_targets': NATIONAL_ONLY, **kw})
+    base = next(a for a in s.assets if a.ticker == 'T0013')
+    clones = tuple(replace(base, id=100 + i, ticker=f'N{i:04d}', issuer=f'Emissor N{i}', sector=f'Setor N{i}',
+                           positions=(), routes=(replace(base.routes[0], price_cents=2000 + 100 * i),))
+                   for i in range(extra))
+    return fx.replace(s, assets=s.assets + clones)
+
+
+class MaxAssetsTests(unittest.TestCase):
+    """Task 4: limite de ativos comprados na simulacao (cfg.max_new_assets, 0 = ilimitado)."""
+
+    def test_default_limits_to_three_assets(self):
+        st, _ = search.greedy_buy(portfolio.initial(snap_many(), 3_000_000), CFG)
+        self.assertEqual(CFG.max_new_assets, 3)
+        self.assertLessEqual(len(search.bought_assets(st)), 3)
+
+    def test_zero_means_unlimited(self):
+        st, _ = search.greedy_buy(portfolio.initial(snap_many(), 3_000_000),
+                                  config.load(overrides={'max_new_assets': 0}))
+        self.assertGreater(len(search.bought_assets(st)), 3)
+
+    def test_limit_reason_reaches_the_returned_ranking(self):
+        """D5: o ranking publicado e o da 1a iteracao, mas os pares que o limite barrou ao final mostram
+        o motivo (sem isso o usuario nao via por que os outros ativos nao entraram)."""
+        cfg = config.load(overrides={'max_new_assets': 1})
+        msg = 'Limite de 1 ativos neste aporte'
+        st, ranking = search.greedy_buy(portfolio.initial(snap_many(), 1_000_000), cfg)
+        self.assertEqual(len(search.bought_assets(st)), 1)
+        bought = next(iter(search.bought_assets(st)))
+        limited = [r for r in ranking if r['blocked'] == msg]
+        self.assertTrue(limited)
+        self.assertNotIn(bought, {r['asset_id'] for r in limited})
+        self.assertTrue(all(r['gain_per_real'] is not None for r in limited))  # mostrava ganho antes do limite
+        flags = [r['blocked'] is not None for r in ranking]
+        self.assertEqual(flags, sorted(flags))  # bloqueados continuam no fim
+
+    def test_limit_applies_after_quote_checks(self):
+        cfg = config.load(overrides={'max_new_assets': 1})
+        s = snap_many(usd_brl=None, stale=['T0023'])
+        st = portfolio.initial(s, 1_000_000)
+        st = portfolio.buy(st, 100, 'b3', None, Decimal(50), cfg)
+        reasons = {(m.asset.ticker, m.route.key): m.blocked for m in search._moves(st, cfg)}
+        self.assertIn('Cotação', reasons[('T0023', 'b3')])  # cotacao antes do limite
+        self.assertIn('Câmbio', reasons[('EXT01', 'direct')])
+        self.assertEqual(reasons[('N0001', 'b3')], 'Limite de 1 ativos neste aporte')
+
+    def test_limit_applies_before_cash_check(self):
+        cfg = config.load(overrides={'max_new_assets': 1})
+        st = portfolio.initial(snap_many(), 200_000)
+        st = portfolio.buy(st, 100, 'b3', None, Decimal(95), cfg)
+        self.assertLess(st.cash_cents, 20_000)  # nao sobra um passo
+        reasons = {m.asset.ticker: m.blocked for m in search._moves(st, cfg)}
+        self.assertEqual(reasons['N0001'], 'Limite de 1 ativos neste aporte')  # e nao BLOCK_CASH
+        self.assertEqual(reasons['N0000'], search.BLOCK_CASH_NEXT)  # o ja comprado so esbarra no caixa
+
+    def test_topup_counts_and_cash_parking_does_not(self):
+        cfg = config.load(overrides={'max_new_assets': 1})
+        st, _ = search.greedy_buy(portfolio.initial(fx.snapshot(), 1_000_000), cfg)
+        self.assertEqual(len(search.bought_assets(st)), 1)  # reforcos do mesmo ativo seguem liberados
+        self.assertGreater(len(st.ops), 1)
+        parked = search.fill_cash(st, cfg)
+        self.assertEqual(parked.ops[-1].reason['kind'], 'caixa_sem_oportunidade')
+        self.assertEqual(search.bought_assets(parked), search.bought_assets(st))
+        small = search.fill_cash(portfolio.initial(snap({'T0013', 'TESOURO-SELIC'}), 30_000), cfg)
+        self.assertEqual(search.bought_assets(small), frozenset())
+        # ativo ja em carteira, mas ainda nao comprado nesta simulacao, gasta uma vaga
+        s0 = portfolio.initial(snap_many(), 1_000_000)
+        s1 = portfolio.buy(s0, 100, 'b3', None, Decimal(10), cfg)
+        reasons = {m.asset.id: m.blocked for m in search._moves(s1, cfg)}
+        self.assertEqual(reasons[fx.T0013], 'Limite de 1 ativos neste aporte')
+        self.assertNotEqual(reasons[100], 'Limite de 1 ativos neste aporte')
+
+    def test_cash_asset_counts_when_bought_as_opportunity(self):
+        s = snap({'T0013', 'TESOURO-SELIC'})
+        st = portfolio.buy(portfolio.initial(s, 3_000_000), fx.SELIC, 'treasury', None, Decimal('0.5'), CFG)
+        self.assertEqual(search.bought_assets(st), frozenset({fx.SELIC}))  # compra comum de caixa conta
+        self.assertNotIn(fx.SELIC, search.bought_assets(search.fill_cash(portfolio.initial(s, 3_000_000), CFG)))
+
+    def test_since_counts_only_the_phase(self):
+        st = portfolio.initial(snap_many(), 1_000_000)
+        st = portfolio.buy(st, 100, 'b3', None, Decimal(10), CFG)
+        start = len(st.ops)
+        st = portfolio.buy(st, 101, 'b3', None, Decimal(10), CFG)
+        self.assertEqual(search.bought_assets(st), frozenset({100, 101}))
+        self.assertEqual(search.bought_assets(st, start), frozenset({101}))
+
+    def test_binding_flag_when_chosen_asset_hits_hard_rule(self):
+        """Caso (c): max 1 e o ativo escolhido bate numa regra dura; o resto fica no caixa e o limite e o motivo."""
+        s = snap_many(asset_limit_pct=8.0)
+        cap = search.Cap.for_buys(config.load(overrides={'max_new_assets': 1}))
+        cfg = config.load(overrides={'max_new_assets': 1})
+        st, ranking = search.greedy_buy(portfolio.initial(s, 3_000_000), cfg, cap=cap)
+        self.assertEqual(len(search.bought_assets(st)), 1)
+        self.assertGreater(st.cash_cents, cfg.direct_step_cents)
+        self.assertTrue(cap.binding)
+        self.assertIn('Limite de 1 ativos neste aporte', {r['blocked'] for r in ranking})
+
+    def test_not_binding_when_unlimited_or_all_spent(self):
+        cap = search.Cap.for_buys(config.load(overrides={'max_new_assets': 0}))
+        search.greedy_buy(portfolio.initial(snap_many(), 3_000_000), CFG, cap=cap)
+        self.assertFalse(cap.binding)
 
 
 if __name__ == '__main__':

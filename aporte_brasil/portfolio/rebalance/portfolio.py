@@ -81,9 +81,12 @@ def memo_cfg(state: SimState, key, cfg: Config, fn):
     return hit[1]
 
 
-def bought_ids(state: SimState) -> frozenset:
-    """Ativos ja comprados nesta simulacao."""
-    return memo(state, 'bought', lambda: frozenset(o.asset_id for o in state.ops if o.side == 'buy'))
+def bought_ids(state: SimState, since: int = 0, skip_kind: str | None = None) -> frozenset:
+    """Ativos ja comprados nesta simulacao, so nas operacoes a partir do indice `since`, sem as de
+    reason.kind == `skip_kind` (ex.: 'caixa_sem_oportunidade')."""
+    return memo(state, ('bought', since, skip_kind), lambda: frozenset(
+        o.asset_id for o in state.ops[since:]
+        if o.side == 'buy' and (skip_kind is None or o.reason.get('kind') != skip_kind)))
 
 
 def iter_values(state: SimState):
@@ -105,12 +108,17 @@ def iter_values(state: SimState):
     return iter(cached)
 
 
+CARRIERS: list = []  # funcoes (before, after, key, asset, delta) que passam derivados ao estado novo
+
+
 def _carry_values(before: SimState, after: SimState, key, asset: Asset, delta: int) -> SimState:
     """Passa ao estado novo os valores do anterior com so a posicao `key` alterada em `delta`.
 
     O valor de uma posicao e to_cents(qtd x preco) e o bruto da operacao e a diferenca desses
     totais, entao o resultado e identico ao recalculo completo (sem refazer Decimal por posicao).
     """
+    for carrier in CARRIERS:
+        carrier(before, after, key, asset, delta)
     totals = before.__dict__.get('_memo', {}).get('ops_totals')
     if totals is not None:
         op = after.ops[-1]

@@ -394,5 +394,10 @@
   "month_sales_br_cents": 0,
   "month_gains_br_cents": 0,
   "carry_losses_cents": {},
-  "foreign_year_net_cents": 0
+  "foreign_year_net_cents": 0,
+  "correlations": {
+    "1:2": 0.85,
+    "4:6": 0.82,
+    "1:3": 0.6
+  }
 }

@@ -7,6 +7,7 @@ busca importe um modulo so sem criar o ciclo no carregamento.
 from dataclasses import dataclass, replace
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
+from .. import portfolio_strategy
 from . import objective, portfolio, rules
 from .config import Config
 from .model import Q6 as _Q6, Asset, Operation, is_fixed_income
@@ -48,6 +49,7 @@ class Move:
     before: object = None  # SimState de partida
     cfg: Config | None = None
     built: object = None  # SimState ja montado na avaliacao (regra/termo sem atalho)
+    diversification: tuple = (0, 0)  # (setor, correlacao): variacao dos dois termos neste passo, centavos
 
     @property
     def after(self):
@@ -66,6 +68,44 @@ class Move:
 
 def _blocked(asset, route, reason: str, gain: float | None = None) -> Move:
     return Move(asset, route, None, gain, reason)
+
+
+PARKED_KIND = 'caixa_sem_oportunidade'
+
+
+def bought_assets(state, since: int = 0) -> frozenset:
+    """Ids com compra na simulacao (a partir da operacao `since`), sem o caixa estacionado: so a
+    oportunidade conta para o limite de ativos."""
+    return portfolio.bought_ids(state, since, PARKED_KIND)
+
+
+class Cap:
+    """Limite de ativos distintos comprados numa fase (D5): o aporte/recompra usam
+    cfg.max_new_assets a partir do inicio; as trocas, cfg.max_swap_new_assets a partir do indice
+    em que a fase comecou. n = 0: sem limite. `binding` diz se o teto segurou compras e deixou caixa."""
+
+    def __init__(self, n: int, since: int = 0, where: str = 'neste aporte'):
+        self.n, self.since, self.where, self.binding = n, since, where, False
+
+    @classmethod
+    def for_buys(cls, cfg: Config) -> 'Cap':
+        return cls(cfg.max_new_assets)
+
+    @classmethod
+    def for_swaps(cls, cfg: Config, since: int) -> 'Cap':
+        return cls(cfg.max_swap_new_assets, since, 'nas trocas')
+
+    @property
+    def message(self) -> str:
+        return f'Limite de {self.n} ativos {self.where}'
+
+    def reached(self, state) -> bool:
+        return self.n > 0 and len(bought_assets(state, self.since)) >= self.n
+
+    def block(self, state, asset) -> str | None:
+        if self.reached(state) and asset.id not in bought_assets(state, self.since):
+            return self.message
+        return None
 
 
 def _first_buy(state, asset_id: int) -> bool:
@@ -109,6 +149,32 @@ def _precheck(state, asset, route, cfg: Config) -> str | None:
     return None
 
 
+def class_goal_warnings(state, cfg: Config) -> list[str]:
+    """D8: avisa quando uma classe esta abaixo da banda e TODOS os seus ativos compraveis estao em
+    grupos de correlacao acima do teto (regra dura): a meta da classe e o teto nao cabem juntos."""
+    rule = rules.CorrelationCluster()
+    if not rules.is_hard(rule, cfg):
+        return []
+    over = [g for g in rule.groups(state, cfg) if g['weight'] > g['limit'] + rules.EPS]
+    if not over:
+        return []
+    snap, weights, out = state.snapshot, portfolio.weights(state, 'class'), []
+    for cls, target in snap.class_targets.items():
+        if weights.get(cls, 0.0) >= target - cfg.class_band_pp - rules.EPS:
+            continue
+        buyable = {a.id for a in snap.assets if a.asset_class == cls and not is_fixed_income(a)
+                   and any(_precheck(state, a, r, cfg) is None for r in a.routes)}
+        groups = [g for g in over if buyable & set(g['ids'])]
+        if not buyable or buyable - {i for g in groups for i in g['ids']}:
+            continue
+        where = '; '.join(f"grupo {', '.join(g['tickers'])}: {rules._fmt_pct(g['weight'])}%" for g in groups)
+        out.append(f'A meta de {portfolio_strategy.CLASSES.get(cls, cls)} não pode ser atingida com o teto de '
+                   f'grupos de {rules._fmt_pct(cfg.corr_cluster_limit_pct)}% ({where}, com todos os ativos '
+                   'compráveis da classe). Para comprar, mude CorrelationCluster para suave ou suba '
+                   'corr_cluster_limit_pct.')
+    return out
+
+
 def sell_block(state, asset, route_key: str, platform, cfg: Config) -> str | None:
     """Motivo para nao vender a posicao, ou None (usado por trocas, resgate e venda dirigida).
 
@@ -129,8 +195,11 @@ def sell_block(state, asset, route_key: str, platform, cfg: Config) -> str | Non
     return None
 
 
-def _evaluate(state, asset, route, cfg: Config, base_score: int, divisor: int | None = None) -> Move:
+def _evaluate(state, asset, route, cfg: Config, base_score: int, divisor: int | None = None,
+              cap: Cap | None = None, div0: tuple | None = None) -> Move:
     reason = _precheck(state, asset, route, cfg)
+    if reason is None and cap is not None:
+        reason = cap.block(state, asset)  # depois de cotacao/regiao/cambio, antes do caixa
     if reason:
         return _blocked(asset, route, reason)
     cash_reason = BLOCK_CASH if _first_buy(state, asset.id) else BLOCK_CASH_NEXT
@@ -146,17 +215,21 @@ def _evaluate(state, asset, route, cfg: Config, base_score: int, divisor: int | 
         built = portfolio.buy(state, asset.id, route.key, route.platform, qty, cfg)
         violations = rules.check(state, built, cfg)
     if violations:
-        return _blocked(asset, route, f"Regra: {violations[0]['rule']}")
+        return _blocked(asset, route, rules.block_reason(state, cfg, violations, asset, gross))
     spent = gross + cost
+    parts: dict = {}
     after_score = None if built else objective.score_after_buy(state, cfg, asset, route.key, route.platform,
-                                                               gross, cost)
+                                                               gross, cost, parts=parts)
     if after_score is None:
         built = built or portfolio.buy(state, asset.id, route.key, route.platform, qty, cfg)
-        after_score = objective.score(built, cfg)['total']
+        scored = objective.score(built, cfg)
+        after_score, parts = scored['total'], scored['terms']
+    sector0, corr0 = div0 if div0 is not None else objective.diversification_terms(state, cfg)
+    delta = (parts['SectorConcentration'] - sector0, parts['CorrelationPenalty'] - corr0)
     gain = (after_score - base_score) / spent if spent > 0 else 0.0
     if gain <= 0:
-        return _blocked(asset, route, BLOCK_NO_GAIN, gain)
-    return Move(asset, route, qty, gain, None, state, cfg, built)
+        return replace(_blocked(asset, route, BLOCK_NO_GAIN, gain), diversification=delta)
+    return Move(asset, route, qty, gain, None, state, cfg, built, delta)
 
 
 def _pairs(state, exclude_issuers):
@@ -168,9 +241,11 @@ def _pairs(state, exclude_issuers):
 
 
 def _moves(state, cfg: Config, exclude_issuers=frozenset(), divisor: int | None = None,
-           budget: Budget | None = None) -> list[Move]:
+           budget: Budget | None = None, cap: Cap | None = None) -> list[Move]:
+    cap = Cap.for_buys(cfg) if cap is None else cap
     base = objective.score(state, cfg)['total']
-    moves = [_evaluate(state, a, r, cfg, base, divisor) for a, r in _pairs(state, exclude_issuers)]
+    div0 = objective.diversification_terms(state, cfg)  # uma vez por iteracao, nao por candidato
+    moves = [_evaluate(state, a, r, cfg, base, divisor, cap, div0) for a, r in _pairs(state, exclude_issuers)]
     if budget is not None:
         budget.used += len(moves)
     return moves
@@ -188,9 +263,20 @@ def _best(moves: list[Move]) -> Move | None:
     return min(ok, key=lambda m: (-m.gain, m.asset.ticker, m.route.key))
 
 
-def _ranking(moves: list[Move]) -> list[dict]:
+def _ranking(moves: list[Move], state=None, cfg: Config | None = None) -> list[dict]:
+    """Linhas do ranking. Com `state`/`cfg`, cada linha traz tambem avg_rho/sector/sector_weight (D7),
+    calculados uma vez por ativo; sem eles esses campos ficam None."""
+    info: dict = {}
+
+    def div(asset):
+        if asset.id not in info:
+            info[asset.id] = (objective.candidate_diversification(state, cfg, asset) if state is not None
+                              else {'avg_rho': None, 'rho_fallback': None, 'sector': None, 'sector_weight': None})
+        return info[asset.id]
     rows = [{'asset_id': m.asset.id, 'ticker': m.asset.ticker, 'route': m.route.key,
-             'platform': m.route.platform, 'gain_per_real': m.gain, 'blocked': m.blocked}
+             'platform': m.route.platform, 'gain_per_real': m.gain, 'blocked': m.blocked,
+             'diversification': {'sector': m.diversification[0], 'correlation': m.diversification[1]},
+             **div(m.asset)}
             for m in moves]
     rows.sort(key=lambda r: (r['blocked'] is not None,
                              -(r['gain_per_real'] if r['gain_per_real'] is not None else 0.0),
@@ -198,22 +284,43 @@ def _ranking(moves: list[Move]) -> list[dict]:
     return rows
 
 
+def _mark_cap(ranking: list[dict], moves: list[Move], cap: Cap) -> list[dict]:
+    """O ranking e o da 1a iteracao, quando o limite ainda nao segurava nada: marca nele os pares que o
+    limite bloqueou na ultima iteracao, para o motivo aparecer no relatorio."""
+    keys = {(m.asset.id, m.route.key, m.route.platform) for m in moves if m.blocked == cap.message}
+    if not keys:
+        return ranking
+    rows = [{**r, 'blocked': cap.message, 'diversification': {'sector': 0, 'correlation': 0}}
+            if r['blocked'] is None
+            and (r['asset_id'], r['route'], r['platform']) in keys else r for r in ranking]
+    rows.sort(key=lambda r: (r['blocked'] is not None,
+                             -(r['gain_per_real'] if r['gain_per_real'] is not None else 0.0),
+                             r['ticker'], r['route']))
+    return rows
+
+
 def greedy_buy(state, cfg: Config, exclude_issuers: frozenset = frozenset(), divisor: int | None = None,
-               budget: Budget | None = None):
+               budget: Budget | None = None, cap: Cap | None = None, ranked: bool = True):
     """Compra repetidamente o passo de maior ganho por real. Devolve (estado final, ranking da 1a iteracao).
 
     `divisor`: passo = caixa / divisor (R33; padrao cfg.step_cash_divisor). `budget`: para quando o
-    teto de avaliacoes acaba (o chamador avisa)."""
-    ranking = None
+    teto de avaliacoes acaba (o chamador avisa). `cap`: limite de ativos (padrao Cap.for_buys(cfg));
+    ao terminar com o teto atingido, com pares bloqueados por ele e caixa para um passo, `cap.binding`
+    fica True e o ranking mostra o motivo do limite nesses pares (D5). `ranked=False` nao monta o
+    ranking (devolve []): as tentativas de troca so usam o estado (I2/D10, desempenho)."""
+    cap = Cap.for_buys(cfg) if cap is None else cap
+    ranking, moves = None, []
     while True:
         if budget is not None and budget.exhausted and ranking is not None:
-            return state, ranking
-        moves = _moves(state, cfg, exclude_issuers, divisor, budget)
+            return state, _mark_cap(ranking, moves, cap)
+        moves = _moves(state, cfg, exclude_issuers, divisor, budget, cap)
         if ranking is None:
-            ranking = _ranking(moves)
+            ranking = _ranking(moves, state, cfg) if ranked else []
         best = _best(moves)
         if best is None:
-            return state, ranking
+            cap.binding = (cap.reached(state) and state.cash_cents >= cfg.direct_step_cents
+                           and any(m.blocked == cap.message for m in moves))
+            return state, _mark_cap(ranking, moves, cap)
         state = best.after
 
 

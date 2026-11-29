@@ -6,6 +6,18 @@ from .model import Asset, Snapshot
 TIERS = ('low', 'medium', 'high', 'very_high')
 
 
+def is_thematic(asset: Asset) -> bool:
+    """Setor com tema/segmento ('setorial', 'temático'; sem diferenciar maiúsculas nem acento do 'a')."""
+    sector = asset.sector.lower()
+    return any(w in sector for w in ('setorial', 'temático', 'tematico'))
+
+
+def is_broad_etf(asset: Asset) -> bool:
+    """ETF amplo (produto ETF sem tema/segmento): diversificado por construcao, fica fora do termo
+    de setor e dos grupos de correlacao (D8)."""
+    return asset.product.startswith('ETF') and not is_thematic(asset)
+
+
 def _base(asset: Asset) -> str:
     if asset.asset_class == 'crypto':
         return 'very_high'
@@ -15,7 +27,7 @@ def _base(asset: Asset) -> str:
     if asset.product == 'Tesouro':
         return 'medium'
     if asset.product.startswith('ETF'):
-        return 'very_high' if (any(w in sector for w in ('setorial', 'temático', 'tematico'))) else 'medium'
+        return 'very_high' if is_thematic(asset) else 'medium'
     if asset.product == 'FII':
         return 'medium' if ('papel' in sector or 'receb' in sector) else 'high'
     if asset.product in ('Ação B3', 'BDR', 'Ação estrangeira') or asset.asset_class != 'rf':

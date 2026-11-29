@@ -34,6 +34,20 @@ const out = JSON.parse(require('fs').readFileSync(process.argv[3], 'utf8')).map(
 });
 process.stdout.write(JSON.stringify(out));
 """
+PARSE_RUNNER = """
+const {parseMax, maxAssetsField} = require(process.argv[2]);
+const vals = JSON.parse(require('fs').readFileSync(process.argv[3], 'utf8'));
+process.stdout.write(JSON.stringify(vals.map(v => [parseMax(v), maxAssetsField(v)])));
+"""
+MAX_RUNNER = """
+const {maxAssetsField} = require(process.argv[2]);
+process.stdout.write(JSON.stringify([null, 3, 0, 7].map(maxAssetsField)));
+"""
+BODY_RUNNER = """
+const {requestBody} = require(process.argv[2]);
+const cases = JSON.parse(require('fs').readFileSync(process.argv[3], 'utf8'));
+process.stdout.write(JSON.stringify(cases.map(d => requestBody(d, false, true))));
+"""
 
 
 def build(mode='aporte', amount=1_000_000, snapshot=None, **kw):
@@ -182,6 +196,102 @@ class RenderTests(unittest.TestCase):
         for n in (1, 2, 3, 4):
             self.assertRegex(css, rf'\.rb-f{n}\{{[^}}]*stroke-dasharray')
 
+    def test_panel_shows_diversification_escaped(self):
+        rep = build()
+        html = self.render(rep)
+        self.assertIn('<h3 class="rb-sub">Diversificação</h3>', html)
+        self.assertIn('Correlação média', html)
+        self.assertIn('Ativos usados', html)
+        self.assertIn('se encadeiam', html)
+        self.assertIn('% dos pares com dado', html)
+        self.assertIn('Ativos usados', html)
+        self.assertNotIn('Ativos comprados nas trocas', html)
+        ranking = html[html.index('id="rb-chart-ranking"'):]
+        ranking = ranking[:ranking.index('</svg>')]
+        self.assertIn('>Setor</text>', ranking)
+        self.assertIn('>Correlação</text>', ranking)
+        self.assertIn('Energia · 29%', ranking)  # setor e peso atual
+        self.assertIn('>0,85</text>', ranking)  # rho medio
+        self.assertRegex(ranking, r'Neste passo: termo de setor [-+]?R\$')  # delta em R$ so no tooltip
+        self.assertNotIn('negativo = piora', ranking)
+        d = rep['diversification']
+        d['top_pairs'] = [{'a': EVIL, 'b': EVIL, 'rho': 0.9}]
+        d['clusters'] = [{'tickers': [EVIL, 'T2'], 'weight': 30.0, 'limit': 25.0}]
+        d['missing'] = [EVIL]
+        rep['considered'][0]['diversification'] = {'sector': EVIL, 'correlation': EVIL}
+        rep['considered'][0]['sector'] = EVIL
+        rep['considered'][0]['sector_weight'] = 10
+        rep['considered'][0]['avg_rho'] = EVIL
+        rep['considered'][1]['blocked'] = 'Regra: CorrelationCluster (grupo ' + EVIL + ': 34% > 25%)'
+        evil = self.render(rep)
+        self.assertNotIn('<img', evil)
+        self.assertIn('&lt;img src=x onerror=1&gt;', evil)
+        self.assertIn('30,0%', evil)
+
+    def test_ranking_dashes_for_fixed_income_and_broad_etf(self):
+        html = self.render(build())
+        rk = html[html.index('id="rb-chart-ranking"'):]
+        rk = rk[:rk.index('</svg>')]
+        rep = build()
+        rows = {r['ticker']: r for r in rep['considered']}
+        # RF e ETF amplo sem dado nas colunas: o motivo do bloqueio ocupa a largura toda (sem '—')
+        self.assertIsNone(rows['CDB01']['sector'])
+        self.assertIsNone(rows['ETFBR11']['sector'])
+        rep['considered'] = [rows['ETFBR11'], rows['CDB01']]
+        rk = self.render(rep)
+        rk = rk[rk.index('id="rb-chart-ranking"'):]
+        self.assertIn('>—</text>', rk[:rk.index('</svg>')])  # ETFBR11: setor '—', rho 0,60
+        self.assertIn('>0,60</text>', rk)
+
+    def test_ranking_marks_rho_padrao_for_candidate_without_data(self):
+        """D10: candidato sem nenhum par com dado mostra 'ρ padrão' e o valor usado; com dado, o numero."""
+        rep = build()
+        rows = {r['ticker']: r for r in rep['considered']}
+        rep['considered'] = [{**rows['ETFXX11'], 'avg_rho': None, 'rho_fallback': 0.583, 'blocked': None,
+                              'gain_per_real': 0.1},
+                             {**rows['T0023'], 'rho_fallback': None}]
+        rk = self.render(rep)
+        rk = rk[rk.index('id="rb-chart-ranking"'):]
+        rk = rk[:rk.index('</svg>')]
+        self.assertIn('>ρ padrão 0,58</text>', rk)
+        self.assertIn('>0,85</text>', rk)
+        self.assertIn('ρ padrão: sem nenhum par com dado', rk)
+        rep['considered'][0]['rho_fallback'] = EVIL  # campo invalido: volta ao traço, sem quebrar
+        rk = self.render(rep)
+        self.assertNotIn('<img', rk)
+        self.assertNotIn('>ρ padrão &lt;', rk)
+
+    def test_swap_limit_line_in_reallocation(self):
+        rep = build('realocacao', 0, snapshot=overvalued())
+        html = self.render(rep)
+        self.assertIn('Ativos comprados nas trocas', html)
+        self.assertNotIn('Ativos usados', html)
+
+    def test_diversification_missing_or_malformed_never_throws(self):
+        rep = build()
+        for bad in (None, 5, [], {'mean_correlation': 3, 'sector_hhi': [], 'top_pairs': 'x',
+                                  'clusters': [None, 3], 'missing': 'x', 'max_assets': 'a'}):
+            rep['diversification'] = bad
+            html = self.render(rep)
+            self.assertIn('rb-report', html, bad)
+        del rep['diversification']
+        self.assertNotIn('>Diversificação</h3>', self.render(rep))
+        rep = build()
+        for r in rep['considered']:
+            r.pop('diversification', None)
+        self.assertIn('id="rb-chart-ranking"', self.render(rep))
+
+    def test_diversification_no_data_and_unlimited(self):
+        rep = build(snapshot=fx.snapshot(correlations={}))
+        rep['diversification']['max_assets'] = 0
+        html = self.render(rep)
+        self.assertIn('nenhum par com correlação conhecida', html)
+        self.assertIn('Sem dados de correlação', html)
+        self.assertIn('de ilimitado', html)
+        rep['diversification']['mean_correlation'] = {'before': None, 'after': None}
+        self.assertIn('sem dados → sem dados', self.render(rep))
+        self.assertNotIn('Grupos muito correlacionados', html)
+
     def test_ops_table_splits_return_and_targets(self):
         """I6/R38: colunas de retorno esperado, ajuste de metas e melhora no objetivo."""
         rep = build('realocacao', 0, snapshot=overvalued())
@@ -191,6 +301,10 @@ class RenderTests(unittest.TestCase):
             self.assertIn(f'<th>{col}</th>', html.replace('&#36;', '$'))
         self.assertNotIn('Ganho líquido esperado', html)
         self.assertIn('ajuste de metas', html)  # na lista de trocas
+        # D10: a nota explica que o ajuste de metas inclui os termos de diversificacao
+        self.assertIn('metas de classe e região e diversificação por setor e correlação', html)
+        self.assertIn('Ativos comprados nas trocas', html)
+        self.assertIn('inclusive os que você já tinha', html)
 
     def test_regions_without_targets_hide_target_and_band(self):
         rep = build(snapshot=fx.snapshot(region_targets={}))
@@ -262,6 +376,79 @@ class RenderTests(unittest.TestCase):
         for key in ('id="rb-region-${k}"', 'region_US', 'region_GLOBAL', 'region_EM', 'localStorage',
                     'body.region_targets'):
             self.assertIn(key, js)
+
+    def test_max_assets_select_default_three_and_unlimited(self):
+        with tempfile.TemporaryDirectory() as d:
+            runner = Path(d) / 'run.js'
+            runner.write_text(MAX_RUNNER, encoding='utf-8')
+            p = subprocess.run([NODE, str(runner), str(JS)], capture_output=True, text=True, encoding='utf-8',
+                               timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        default, three, unlimited, seven = json.loads(p.stdout)
+        self.assertIn('Máx. de ativos', default)
+        self.assertIn('reforçar um ativo já comprado nesta simulação não conta', default)
+        self.assertIn('id="rb-max-assets"', default)
+        # D10: sem escolha salva o campo fica em "Do perfil" (o perfil decide; 3 no padrao)
+        self.assertIn('<option value="" selected>Do perfil</option>', default)
+        self.assertIn('3 no padrão', default)
+        self.assertIn('<option value="3">3</option>', default)
+        self.assertIn('<option value="0">Ilimitado</option>', default)
+        for n in range(1, 11):
+            self.assertIn(f'<option value="{n}"', default)
+        self.assertNotIn('<option value="11"', default)
+        self.assertEqual(default.count(' selected'), 1)
+        self.assertIn('<option value="3" selected>3</option>', three)
+        self.assertIn('<option value="0" selected>Ilimitado</option>', unlimited)
+        self.assertIn('<option value="7" selected>7</option>', seven)
+
+    def test_saved_max_is_strictly_parsed(self):
+        hostile = [None, '', ' 4', '4 ', '07', '11', '-1', '1.5', '1e1', '0x5', 'abc', '<img src=x onerror=1>',
+                   '3"><script>', [], {}, True, 3.5, -2, 11, 'NaN']
+        good = {'0': 0, '1': 1, '10': 10, '3': 3, 7: 7, 0: 0}
+        with tempfile.TemporaryDirectory() as d:
+            runner, data = Path(d) / 'run.js', Path(d) / 'vals.json'
+            runner.write_text(PARSE_RUNNER, encoding='utf-8')
+            data.write_text(json.dumps(hostile + list(good)), encoding='utf-8')
+            p = subprocess.run([NODE, str(runner), str(JS), str(data)], capture_output=True, text=True,
+                               encoding='utf-8', timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        for raw, (value, html) in zip(hostile, out):
+            self.assertIsNone(value, raw)  # invalido = "Do perfil"
+            self.assertIn('<option value="" selected>Do perfil</option>', html)
+            self.assertNotIn('<script', html)
+            self.assertNotIn('<img', html)
+        for (value, _html), want in zip(out[len(hostile):], good.values()):
+            self.assertEqual(value, want)
+
+    def test_panel_sends_and_remembers_max_assets(self):
+        js = JS.read_text(encoding='utf-8')
+        for key in ('rb-max-assets', 'body.max_assets', "'rb-max-assets'", 'rememberMax', 'savedMax',
+                    'requestBody(d,'):
+            self.assertIn(key, js)
+
+    def test_panel_sends_max_assets_only_when_changed_from_profile(self):
+        """D10: "Do perfil" ('') nao manda max_assets (vale o perfil, ex.: um perfil seu com 5); um numero
+        escolhido manda, inclusive 0 (ilimitado); lixo conta como "Do perfil"."""
+        base = {'mode': 'aporte', 'profile': 'meu', 'amount': '1000', 'asset_id': '', 'quantity': '',
+                'region_US': '', 'region_GLOBAL': '', 'region_EM': ''}
+        cases = [{**base, 'max_assets': ''}, {**base, 'max_assets': '5'}, {**base, 'max_assets': '0'},
+                 {**base, 'max_assets': '3"><x'}, dict(base)]
+        with tempfile.TemporaryDirectory() as d:
+            runner, data = Path(d) / 'run.js', Path(d) / 'cases.json'
+            runner.write_text(BODY_RUNNER, encoding='utf-8')
+            data.write_text(json.dumps(cases), encoding='utf-8')
+            p = subprocess.run([NODE, str(runner), str(JS), str(data)], capture_output=True, text=True,
+                               encoding='utf-8', timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        profile, five, unlimited, junk, missing = json.loads(p.stdout)
+        self.assertNotIn('max_assets', profile)
+        self.assertEqual(profile, {'mode': 'aporte', 'profile': 'meu', 'keep_cash': False,
+                                   'allow_reallocation': True, 'amount': 1000})
+        self.assertEqual(five['max_assets'], 5)
+        self.assertEqual(unlimited['max_assets'], 0)
+        self.assertNotIn('max_assets', junk)
+        self.assertNotIn('max_assets', missing)
 
     def test_panel_exports_snapshot_and_accepts_personal_profiles(self):
         """M11: botão de exportar o snapshot (endpoint próprio) e perfil livre com sugestões."""

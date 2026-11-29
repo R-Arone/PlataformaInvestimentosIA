@@ -99,7 +99,11 @@ class LocalSwapTests(unittest.TestCase):
         s = snap({'T0013', 'T0023', 'ETFBR11'}, changes={'T0023': t23, 'ETFBR11': etf},
                  class_targets={'national': 100.0}, asset_limit_pct=100.0, sector_limit_pct=100.0)
         cfg = config.load(overrides={'risk_low_min': 0, 'risk_high_min': 0, 'risk_high_max': 100,
-                                     'risk_very_high_max': 100})
+                                     'risk_very_high_max': 100,
+                                     'corr_cluster_limit_pct': 100.0,  # T0013/T0023 formam grupo (0.85)
+                                     # o empate exige zerar: T0023 (acao, setor Energia) e ETFBR11 (ETF amplo)
+                                     # diferem em setor/correlacao, o que desfaz o empate de IR testado aqui
+                                     'lambda_sector': 0.0, 'lambda_corr': 0.0})
         _st, swaps, _rej = modes.swap_search(portfolio.initial(s, 0), cfg, max_iter=1)
         self.assertEqual(len(swaps), 1)
         self.assertEqual(swaps[0]['sell']['asset_id'], fx.T0023)
@@ -229,7 +233,7 @@ class ModeTests(unittest.TestCase):
 
     def test_aporte_with_and_without_reallocation(self):
         s = overvalued()
-        cfg = config.load(overrides={'horizon_years': 10})
+        cfg = config.load(overrides={'horizon_years': 10})  # padrao: aporte <= 3 ativos, trocas livres (D5)
         plain = search.run(s, cfg, 'aporte', amount_cents=500_000)
         self.assertFalse(sells(plain))
         self.assertTrue(plain['ranking'])
@@ -237,6 +241,12 @@ class ModeTests(unittest.TestCase):
         swapped = search.run(s, cfg, 'aporte', amount_cents=500_000, allow_reallocation=True)
         self.assertTrue(sells(swapped, fx.T0023))
         self.assertTrue(swapped['swaps'])
+        self.assertLessEqual(len(search.bought_assets(plain['state'])), 3)
+        first_sell = next(i for i, o in enumerate(swapped['state'].ops) if o.side == 'sell')
+        in_aporte = search.bought_assets(swapped['state']) - search.bought_assets(swapped['state'], first_sell)
+        self.assertLessEqual(len({o.asset_id for o in swapped['state'].ops[:first_sell] if o.side == 'buy'}), 3)
+        self.assertTrue(search.bought_assets(swapped['state'], first_sell) - in_aporte)  # troca a ativo novo
+        self.assertFalse([w for w in swapped['warnings'] if 'Limite' in w])
 
     def test_invalid_options(self):
         s = fx.snapshot()
@@ -250,6 +260,77 @@ class ModeTests(unittest.TestCase):
         for kw, msg in cases:
             with self.subTest(kw=kw), self.assertRaisesRegex(ValueError, msg):
                 search.run(s, CFG, **kw)
+
+
+class MaxAssetsSwapTests(unittest.TestCase):
+    """D5: o aporte usa max_new_assets; as trocas, o proprio max_swap_new_assets (0 = ilimitado)."""
+
+    def test_swap_counter_is_independent_of_the_aporte(self):
+        cfg = config.load(overrides={'horizon_years': 10, 'max_new_assets': 3})
+        r = search.run(overvalued(), cfg, 'aporte', amount_cents=500_000, allow_reallocation=True)
+        ops = r['state'].ops
+        first_sell = next(i for i, o in enumerate(ops) if o.side == 'sell')
+        aporte_assets = {o.asset_id for o in ops[:first_sell] if o.side == 'buy'}
+        self.assertLessEqual(len(aporte_assets), 3)
+        self.assertTrue(search.bought_assets(r['state'], first_sell) - aporte_assets)  # trocas livres: ativo novo
+
+    def test_swap_limit_counts_only_swap_buys(self):
+        for n in (1, 2):
+            cfg = config.load(overrides={'horizon_years': 10, 'max_swap_new_assets': n})
+            r = search.run(overvalued(), cfg, 'realocacao')
+            self.assertLessEqual(len(search.bought_assets(r['state'])), n, n)
+            r = search.run(overvalued(), cfg, 'aporte', amount_cents=500_000, allow_reallocation=True)
+            first_sell = next(i for i, o in enumerate(r['state'].ops) if o.side == 'sell')
+            self.assertLessEqual(len(search.bought_assets(r['state'], first_sell)), n, n)
+            self.assertLessEqual(len({o.asset_id for o in r['state'].ops[:first_sell] if o.side == 'buy'}), 3)
+
+    def test_trial_blocked_only_by_the_cap_reports_the_cap(self):
+        """Com o limite ja atingido na fase, uma troca cujo unico destino e um ativo novo mostra o
+        limite (e o aviso), nao 'sem destino'; sem o limite ela aconteceria."""
+        s = overvalued()
+        st = portfolio.initial(s, 0)
+        pos = next(p for p in modes._positions(st, CFG) if p[0].id == fx.T0023)
+        base, floor = objective.score(st, CFG), -10**12
+        cfg = config.load(overrides={'horizon_years': 10, 'max_swap_new_assets': 1})
+        st1 = portfolio.buy(st, fx.CDB01, 'offer', None, Decimal(100), cfg)  # um ativo ja comprado na fase
+        flags = {}
+        swap, reason = modes._trial(st1, base, floor, pos, cfg, since=0, flags=flags)
+        self.assertIsNone(swap)
+        self.assertEqual(reason, 'Limite de 1 ativos nas trocas')
+        self.assertEqual(flags, {'swap_cap': 'Limite de 1 ativos nas trocas'})
+        free = config.load(overrides={'horizon_years': 10, 'max_swap_new_assets': 0})
+        flags = {}
+        _swap, reason = modes._trial(st1, base, floor, pos, free, since=0, flags=flags)
+        self.assertNotEqual(reason, modes.NO_DESTINATION)
+        self.assertEqual(flags, {})
+
+    def test_no_cap_flag_when_trial_has_no_destination_anyway(self):
+        s = snap({'T0023', 'TESOURO-SELIC'})
+        st = portfolio.initial(s, 0)
+        pos = next(p for p in modes._positions(st, CFG, recent=True) if p[0].id == fx.T0023)
+        flags = {}
+        _swap, reason = modes._trial(st, objective.score(st, CFG), -10**12, pos,
+                                     config.load(overrides={'max_swap_new_assets': 1}), since=0, flags=flags)
+        self.assertEqual(flags, {})
+        self.assertNotIn('Limite', reason or '')
+
+    def test_swap_search_warns_only_when_swaps_were_limited(self):
+        flags = {}
+        modes.swap_search(portfolio.initial(overvalued(), 0), config.load(overrides={'horizon_years': 10}), flags=flags)
+        self.assertEqual(flags, {})
+
+    def test_swap_limit_defaults_and_bounds(self):
+        self.assertEqual(CFG.max_swap_new_assets, 0)
+        with self.assertRaisesRegex(ValueError, 'max_swap_new_assets'):
+            config.load(overrides={'max_swap_new_assets': -1})
+        with self.assertRaisesRegex(ValueError, 'max_swap_new_assets'):
+            config.load(overrides={'max_swap_new_assets': 101})
+
+    def test_directed_sale_rebuy_respects_limit(self):
+        cfg = config.load(overrides={'max_new_assets': 1})
+        r = search.run(fx.snapshot(), cfg, 'venda_dirigida', asset_id=fx.T0013, quantity=Decimal(50))
+        self.assertTrue(sells(r, fx.T0013))
+        self.assertLessEqual(len(search.bought_assets(r['state'])), 1)
 
 
 if __name__ == '__main__':

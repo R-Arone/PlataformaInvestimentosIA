@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from .. import portfolio_strategy
-from . import costs, objective, portfolio, returns
+from . import correlation, costs, objective, portfolio, returns, rules
 from .config import Config
 from .model import is_fixed_income
 
@@ -36,6 +36,12 @@ def _premises(snapshot, cfg: Config) -> dict:
             'region_band_pp': cfg.region_band_pp, 'sell_min_ratio': cfg.sell_min_ratio,
             'sell_min_gain_cents': cfg.sell_min_gain_cents, 'min_hold_months': cfg.min_hold_months,
             'pessimistic_limit_pct': cfg.pessimistic_limit_pct,
+            'lambda_sector': cfg.lambda_sector, 'lambda_corr': cfg.lambda_corr,
+            'corr_term': 'variância: soma de w_i w_j ρ_ij com ρ_ii = 1 (D9)',
+            'corr_default': cfg.corr_default, 'corr_cluster_threshold': cfg.corr_cluster_threshold,
+            'corr_cluster_limit_pct': cfg.corr_cluster_limit_pct, 'corr_min_obs': cfg.corr_min_obs,
+            'corr_window_days': cfg.corr_window_days, 'max_new_assets': cfg.max_new_assets,
+            'max_swap_new_assets': cfg.max_swap_new_assets,
             'usd_brl': snapshot.usd_brl, 'rf_reference_real': snapshot.rf_reference_real,
             'class_targets': dict(snapshot.class_targets), 'region_targets': dict(snapshot.region_targets)}
 
@@ -79,6 +85,65 @@ def _portfolio_view(state, cfg: Config) -> dict:
     }
 
 
+TOP_PAIRS = 5
+
+
+def _held_variable(state) -> dict:
+    """id -> ativo de renda variavel com posicao na carteira."""
+    return {a.id: a for a, _rk, _plat, v in portfolio.iter_values(state) if v > 0 and not is_fixed_income(a)}
+
+
+def _top_pairs(final) -> list:
+    """Os 5 maiores rho entre posicoes depois da simulacao; so correlacoes conhecidas (nao o padrao)."""
+    held = _held_variable(final)
+    rows = []
+    for key, rho in final.snapshot.correlations.items():
+        a, b = (int(x) for x in key.split(':'))
+        if a in held and b in held:
+            x, y = sorted((held[a].ticker, held[b].ticker))
+            rows.append({'a': x, 'b': y, 'rho': rho})
+    rows.sort(key=lambda r: (-r['rho'], r['a'], r['b']))
+    return rows[:TOP_PAIRS]
+
+
+def _clusters(final, cfg: Config) -> list:
+    groups = [g for g in rules.CorrelationCluster.groups(final, cfg) if g['weight'] > 0]
+    groups.sort(key=lambda g: (-g['weight'], g['tickers']))
+    return [{'tickers': g['tickers'], 'weight': g['weight'], 'limit': g['limit']} for g in groups]
+
+
+def _assets_bought(final) -> int:
+    """Ativos distintos comprados pelo aporte (fora das trocas e do caixa estacionado): o que o limite conta."""
+    return len({o.asset_id for o in final.ops if o.side == 'buy' and not o.reason.get('swap')
+                and o.reason.get('kind') != 'caixa_sem_oportunidade'})
+
+
+def _known_pct(state):
+    """% dos pares de renda variavel da carteira com correlacao conhecida (None sem pares)."""
+    ids = sorted(_held_variable(state))
+    pairs = [(a, b) for i, a in enumerate(ids) for b in ids[i + 1:]]
+    if not pairs:
+        return None
+    known = sum(correlation.pair_key(a, b) in state.snapshot.correlations for a, b in pairs)
+    return known / len(pairs) * 100
+
+
+def _swap_assets_bought(final) -> int:
+    return len({o.asset_id for o in final.ops if o.side == 'buy' and o.reason.get('swap')})
+
+
+def _diversification(before, final, cfg: Config) -> dict:
+    return {
+        'mean_correlation': {'before': objective.mean_correlation(before, cfg),
+                             'after': objective.mean_correlation(final, cfg),
+                             'known_pct': {'before': _known_pct(before), 'after': _known_pct(final)}},
+        'sector_hhi': {'before': objective.sector_hhi(before), 'after': objective.sector_hhi(final)},
+        'top_pairs': _top_pairs(final), 'clusters': _clusters(final, cfg),
+        'missing': sorted(correlation.missing(final.snapshot, _held_variable(final).values(), cfg)),
+        'max_assets': cfg.max_new_assets, 'assets_bought': _assets_bought(final),
+        'swap_max_assets': cfg.max_swap_new_assets, 'swap_assets_bought': _swap_assets_bought(final)}
+
+
 def _steps(before, final, cfg: Config) -> list:
     """Repete as operacoes uma a uma a partir do estado inicial para obter o delta exato (R25)."""
     rows, prev, prev_score = [], before, objective.score(before, cfg)
@@ -108,7 +173,6 @@ def _merge_tax_reason(into: dict, other: dict) -> None:
     a['crossed_exemption'] = a.get('crossed_exemption', False) or b.get('crossed_exemption', False)
 
 
-TARGET_TERMS = ('ClassDeviation', 'RegionDeviation', 'SoftRules')  # "ajuste de metas" (R38)
 
 
 def _operations(before, final, cfg: Config, swaps=()) -> list:
@@ -147,7 +211,7 @@ def _operations(before, final, cfg: Config, swaps=()) -> list:
         annual = ret / cfg.horizon_years
         g['breakeven_h'] = cost / annual if annual > 0 else None
         g['return_delta'] = g['terms_delta']['ExpectedReturn']
-        g['targets_delta'] = sum(g['terms_delta'][t] for t in TARGET_TERMS)
+        g['targets_delta'] = sum(g['terms_delta'][t] for t in objective.TARGET_TERMS)
         del g['asset_id']
         out.append(g)
     return out
@@ -224,7 +288,7 @@ def build(snapshot, cfg: Config, result: dict, mode: str, profile: str, inputs: 
     ops = _operations(before, final, cfg, result.get('swaps', []))
     parked = sum(o.gross_cents + o.cost_cents for o in final.ops
                  if o.reason.get('kind') == 'caixa_sem_oportunidade')
-    warnings = list(dict.fromkeys([*result.get('warnings', []), *objective.warnings(final),
+    warnings = list(dict.fromkeys([*result.get('warnings', []), *objective.warnings(final, cfg),
                                    *_rf_tax_warnings(final)]))
     return _jsonable({
         'version': VERSION, 'mode': mode, 'profile': profile, 'inputs': inputs,
@@ -237,6 +301,7 @@ def build(snapshot, cfg: Config, result: dict, mode: str, profile: str, inputs: 
                   'month_sales_br_after': final.ledger.month_sales_br_cents,
                   'exemption_limit': cfg.br_exemption_cents},
         'thesis_sales': _thesis_sales(before, final, result, cfg),
+        'diversification': _diversification(before, final, cfg),
         'cash': _cash(final, parked, mode, inputs), 'warnings': warnings})
 
 
@@ -253,6 +318,38 @@ def _op_line(op: dict) -> str:
     return f"- {verb} {qty:f} {op['ticker']} ({op['route']}): {_brl(op['gross'])}, {extra}{n}"
 
 
+def _of_limit(n: int):
+    return n if n else 'ilimitado'
+
+
+def _diversification_lines(d, rep: dict | None = None) -> list:
+    if not d:
+        return []
+    mc, hhi = d['mean_correlation'], d['sector_hhi']
+    corr = ' -> '.join('sem dados' if v is None else f'{v:.2f}' for v in (mc['before'], mc['after']))
+    known = (mc.get('known_pct') or {}).get('after')
+    corr += '' if known is None else f' ({known:.0f}% dos pares com dado)'
+    lines = ['', 'Diversificação', f'Correlação média: {corr}',
+             f"Concentração por setor (HHI): {hhi['before']:.3f} -> {hhi['after']:.3f}"]
+    mode, inputs = (rep or {}).get('mode'), (rep or {}).get('inputs') or {}
+    # o limite do aporte so vale no aporte e na recompra da venda dirigida; o das trocas, onde ha trocas
+    if mode == 'aporte' or (mode == 'venda_dirigida' and not inputs.get('keep_cash')):
+        lines.append(f"Ativos usados: {d['assets_bought']} de {_of_limit(d['max_assets'])}")
+    if mode == 'realocacao' or (mode == 'aporte' and inputs.get('allow_reallocation')):
+        lines.append(f"Ativos comprados nas trocas: {d.get('swap_assets_bought', 0)} de "
+                     f"{_of_limit(d.get('swap_max_assets', 0))}")
+    if d['top_pairs']:
+        lines.append('Pares mais correlacionados: ' + ', '.join(
+            f"{p['a']}/{p['b']} {p['rho']:.2f}" for p in d['top_pairs']))
+    for g in d['clusters']:
+        lines.append(f"Grupo {', '.join(g['tickers'])}: {g['weight']:.1f}% (teto {g['limit']:g}%)")
+    if d['clusters']:
+        lines.append('Os grupos se encadeiam: se A~B e B~C, A, B e C ficam no mesmo grupo.')
+    if d['missing']:
+        lines.append('Sem dados de correlação: ' + ', '.join(d['missing']))
+    return lines
+
+
 def summary_text(rep: dict) -> str:
     lines = [f"Simulação de {rep['mode']} (perfil {rep['profile']})", '', 'Operações']
     lines += [_op_line(o) for o in rep['operations']] or ['- Nenhuma operação']
@@ -262,6 +359,7 @@ def summary_text(rep: dict) -> str:
               + (f" ({rep['cash']['reason']})" if rep['cash']['reason'] else ''),
               f"Retorno esperado: {rep['before']['expected_return_pct']:.2f}% -> "
               f"{rep['after']['expected_return_pct']:.2f}% a.a."]
+    lines += _diversification_lines(rep.get('diversification'), rep)
     if rep['thesis_sales']:
         lines += ['', 'Tese de venda não executada']
         lines += [f"- {t['ticker']}: {', '.join(t['triggers'])} ({t['reason']})" for t in rep['thesis_sales']]

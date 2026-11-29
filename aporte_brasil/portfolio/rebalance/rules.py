@@ -3,7 +3,7 @@ import calendar
 from datetime import date
 from typing import Protocol
 
-from . import portfolio, risk
+from . import correlation, portfolio, risk
 from .config import Config
 
 EPS = 1e-9
@@ -109,6 +109,95 @@ class SectorLimit:
         return sum(self.breakdown(state, cfg, denominator).values())
 
 
+class CorrelationCluster:
+    """Teto por grupo de ativos muito correlacionados (correlation.clusters); ativos fora de grupo
+    e renda fixa ficam isentos. Mesmas regras de R22 (denominator) e R17 (por chave) das demais."""
+    name, hard = 'CorrelationCluster', True
+
+    _KEYS: dict = {}
+
+    @classmethod
+    def _keys(cls, state, cfg):
+        """(key_fn, skip) do snapshot: key_fn mapeia id do ativo -> id do grupo; skip = fora de grupos.
+        Montados uma vez por (snapshot, limiar), como correlation.clusters."""
+        snap = state.snapshot
+        hit = cls._KEYS.get((id(snap), cfg.corr_cluster_threshold))
+        if hit is not None and hit[0] is snap:
+            return hit[1]
+        of = correlation.cluster_ids(snap, cfg)
+
+        def key_fn(a):
+            return of[a.id]
+        key_fn.__qualname__ = f'cluster@{cfg.corr_cluster_threshold}'  # chave dos memos de _worse_key_after_buy
+        out = (key_fn, lambda a: a.id not in of)
+        if len(cls._KEYS) >= 16:
+            cls._KEYS.clear()
+        cls._KEYS[(id(snap), cfg.corr_cluster_threshold)] = (snap, out)
+        return out
+
+    def breakdown(self, state, cfg, denominator=None):
+        key_fn, skip = self._keys(state, cfg)
+        return _excess_by(state, key_fn, cfg.corr_cluster_limit_pct, skip, denominator)
+
+    def worse_after_buy(self, state, cfg, asset, gross):
+        key_fn, skip = self._keys(state, cfg)
+        return _worse_key_after_buy(state, key_fn, cfg.corr_cluster_limit_pct, asset, gross, skip)
+
+    def violation(self, state, cfg, denominator=None):
+        return sum(self.breakdown(state, cfg, denominator).values())
+
+    @staticmethod
+    def groups(state, cfg, extra: dict | None = None, denominator=None) -> list:
+        """Grupos do snapshot com tickers (todos os membros), peso (% do investido, mais `extra`
+        = {id do ativo: centavos} se dado) e teto. Para explicar o bloqueio ao usuario (D4)."""
+        snap = state.snapshot
+        by_id = {a.id: a for a in snap.assets}
+        extra = extra or {}
+        inv = (portfolio.invested(state) if denominator is None else denominator) + sum(extra.values())
+        held: dict = {}
+        for asset, _rk, _plat, value in portfolio.iter_values(state):
+            held[asset.id] = held.get(asset.id, 0) + value
+        for i, v in extra.items():
+            held[i] = held.get(i, 0) + v
+        out = []
+        for g in correlation.clusters(snap, cfg):
+            weight = sum(held.get(i, 0) for i in g) / inv * 100 if inv else 0.0
+            out.append({'ids': sorted(g), 'tickers': sorted(by_id[i].ticker for i in g), 'weight': weight,
+                        'limit': cfg.corr_cluster_limit_pct})
+        return out
+
+
+def _fmt_pct(v: float) -> str:
+    return f'{v:.1f}'.rstrip('0').rstrip('.').replace('.', ',')
+
+
+def cluster_reason(group: dict, when: str = 'com esta compra') -> str:
+    """'Regra: CorrelationCluster (grupo T1, T2: 34% > 25% com esta compra)' (D4, D10): o peso e o do
+    grupo DEPOIS do passo (por isso difere do peso final do relatorio); `when` = 'com esta troca' nas trocas."""
+    return (f"Regra: CorrelationCluster (grupo {', '.join(group['tickers'])}: "
+            f"{_fmt_pct(group['weight'])}% > {_fmt_pct(group['limit'])}% {when})")
+
+
+def block_reason(state, cfg: Config, violations: list, asset=None, gross: int = 0, after=None,
+                 denominator=None) -> str:
+    """Motivo 'Regra: X' da 1a regra violada; o teto de grupo nomeia o grupo (D4). Compra: `asset`/`gross`
+    no estado de partida; troca: `after` (estado depois) com o `denominator` fixo (R22)."""
+    name = violations[0]['rule']
+    if name != 'CorrelationCluster':
+        return f'Regra: {name}'
+    if asset is not None:
+        groups = [g for g in CorrelationCluster.groups(state, cfg, {asset.id: gross}) if asset.id in g['ids']]
+    else:
+        rule = CorrelationCluster()
+        was, now = rule.breakdown(state, cfg), rule.breakdown(after, cfg, denominator)
+        of = correlation.cluster_ids(after.snapshot, cfg)  # id do ativo -> id do grupo (chave do breakdown)
+        groups = [g for g in CorrelationCluster.groups(after, cfg, denominator=denominator)
+                  if now.get(of[g['ids'][0]], 0.0) > was.get(of[g['ids'][0]], 0.0) + EPS]  # os que pioraram
+    over = [g for g in groups if g['weight'] > g['limit']]
+    when = 'com esta compra' if asset is not None else 'com esta troca'
+    return cluster_reason(max(over, key=lambda g: g['weight']), when) if over else f'Regra: {name}'
+
+
 class ClassBand:
     name, hard = 'ClassBand', True
 
@@ -175,7 +264,7 @@ class MinHolding:
         return self._sold_cents(state, cfg) * MIN_HOLD_SOFT_PCT / 100
 
 
-RULES = (IssuerLimit(), SectorLimit(), ClassBand(), RiskBands(), MinHolding())
+RULES = (IssuerLimit(), SectorLimit(), CorrelationCluster(), ClassBand(), RiskBands(), MinHolding())
 
 
 def is_hard(rule, cfg: Config) -> bool:

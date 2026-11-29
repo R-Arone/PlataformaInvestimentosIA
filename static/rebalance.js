@@ -159,21 +159,37 @@
     if (!rows.length) return empty(id, label, 'Nenhum ativo foi considerado.');
     const ok = rows.filter(x => !x.blocked).sort((a, b) => num(b.gain_per_real) - num(a.gain_per_real));
     const shown = [...ok, ...rows.filter(x => x.blocked)].slice(0, 20);
-    const max = Math.max(1e-9, ...ok.map(x => Math.abs(num(x.gain_per_real)))), X0 = 210, W = 440, ROW = 24;
-    let body = '';
+    // colunas "Setor" (setor do candidato e seu peso atual) e "Correlação" (rho médio com o que você tem),
+    // ambas independentes do tamanho do passo (D7); a variação dos termos em R$ fica no tooltip
+    const max = Math.max(1e-9, ...ok.map(x => Math.abs(num(x.gain_per_real)))), X0 = 200, W = 240, ROW = 24, HEAD = 22;
+    const C1 = 700, C2 = 830, BLK = 370;
+    const sgn = c => (num(c) > 0 ? '+' : '') + brl(c);
+    const dv = x => (x.diversification && typeof x.diversification === 'object' ? x.diversification : {});
+    const sectorCell = x => (x.sector == null || x.sector === '' ? '—' : clip(x.sector, 16) + ' · ' + pct(x.sector_weight, 0));
+    const fin = v => typeof v === 'number' && isFinite(v);
+    // sem par com dado: 'ρ padrão' e o valor que o termo usa (média da classe ou o padrão, D10)
+    const rhoCell = x => (fin(x.avg_rho) ? x.avg_rho.toFixed(2).replace('.', ',') : fin(x.rho_fallback) ? 'ρ padrão ' + x.rho_fallback.toFixed(2).replace('.', ',') : '—');
+    let body = `<text x="${C1}" y="14" text-anchor="end" class="rb-t-head">Setor</text><text x="${C2}" y="14" text-anchor="end" class="rb-t-head">Correlação</text>`;
     shown.forEach((x, i) => {
-      const y = 8 + i * ROW, name = esc(clip(x.ticker, 14) + ' · ' + routeLabel(x.route, x.platform));
+      const y = HEAD + 8 + i * ROW, name = esc(clip(x.ticker, 14) + ' · ' + routeLabel(x.route, x.platform));
+      const sc = sectorCell(x), rc = rhoCell(x), blank = sc === '—' && rc === '—';
       body += `<text x="${X0 - 8}" y="${y + 13}" text-anchor="end" class="rb-t">${name}</text>`;
       if (x.blocked) {
-        body += `<rect x="${X0}" y="${y}" width="${W}" height="16" class="rb-blocked"><title>${esc(x.ticker)} bloqueado: ${esc(x.blocked)}</title></rect><text x="${X0 + 6}" y="${y + 12}" class="rb-t-small">${esc(clip(x.blocked, 62))}</text>`;
+        // sem dado nas colunas: o motivo ocupa a largura toda
+        const w = blank ? C2 - X0 : BLK, lim = blank ? 110 : 64;
+        body += `<rect x="${X0}" y="${y}" width="${w}" height="16" class="rb-blocked"><title>${esc(x.ticker)} bloqueado: ${esc(x.blocked)}</title></rect><text x="${X0 + 6}" y="${y + 12}" class="rb-t-small">${esc(clip(x.blocked, lim))}</text>`;
       } else {
         const g = num(x.gain_per_real), w = Math.max(1.5, Math.abs(g) / max * W);
         body += `<rect x="${X0}" y="${y}" width="${w}" height="16" class="${g >= 0 ? 'rb-bar-after' : 'rb-wf-down'}"><title>${esc(x.ticker)}: ganho por real ${g.toFixed(3).replace('.', ',')}</title></rect><text x="${X0 + w + 6}" y="${y + 12}" class="rb-t-small">${g.toFixed(3).replace('.', ',')}</text>`;
       }
+      if (!(x.blocked && blank)) {
+        const d = dv(x), tip = `Neste passo: termo de setor ${sgn(d.sector)}, termo de correlação ${sgn(d.correlation)}`;
+        body += `<text x="${C1}" y="${y + 12}" text-anchor="end" class="rb-t-small"><title>${esc(tip)}</title>${esc(sc)}</text><text x="${C2}" y="${y + 12}" text-anchor="end" class="rb-t-small"><title>${esc(tip)}</title>${esc(rc)}</text>`;
+      }
     });
     const extra = rows.length > shown.length ? `Mostrando ${shown.length} de ${rows.length}.` : 'Ganho esperado por real investido; bloqueados em cinza.';
-    body += `<text x="${X0}" y="${shown.length * ROW + 26}" class="rb-t-small">${esc(extra)}</text>`;
-    return svg(id, 720, shown.length * ROW + 40, label, body);
+    body += `<text x="${X0}" y="${HEAD + shown.length * ROW + 26}" class="rb-t-small">${esc(extra)}</text><text x="${X0}" y="${HEAD + shown.length * ROW + 40}" class="rb-t-small">Setor: setor do ativo e quanto ele pesa hoje na carteira (— renda fixa e ETF amplo).</text><text x="${X0}" y="${HEAD + shown.length * ROW + 54}" class="rb-t-small">Correlação: média com seus ativos atuais, só pares com dado (— sem dado; 0 = independente, 1 = andam juntos).</text><text x="${X0}" y="${HEAD + shown.length * ROW + 68}" class="rb-t-small">ρ padrão: sem nenhum par com dado; vale a média dos pares conhecidos da classe (ou o valor padrão).</text>`;
+    return svg(id, 840, HEAD + shown.length * ROW + 82, label, body);
   }
 
   // 5. Custos, IR e vendas do mes x isencao.
@@ -197,11 +213,11 @@
       const im = o.reason && o.reason.imposto;
       const why = im ? `<small>${im.exempt ? 'Isento (vendas do mês abaixo do limite)' : 'Ganho ' + esc(brl(im.gain_cents)) + ', tributável ' + esc(brl(im.taxable_cents))}${im.crossed_exemption ? ' · cruza a isenção' : ''}</small>` : '';
       const td = o.terms_delta && typeof o.terms_delta === 'object' ? o.terms_delta : {};
-      const ret = o.return_delta ?? td.ExpectedReturn, adj = o.targets_delta ?? (num(td.ClassDeviation) + num(td.RegionDeviation) + num(td.SoftRules));
+      const ret = o.return_delta ?? td.ExpectedReturn, adj = o.targets_delta ?? (num(td.ClassDeviation) + num(td.RegionDeviation) + num(td.SectorConcentration) + num(td.CorrelationPenalty) + num(td.SoftRules));
       const pair = arr(o.swap).length ? '<small>troca: inclui a venda</small>' : '';
       return `<tr><td><span class="tag ${o.side === 'buy' ? 'good' : 'warn'}">${esc(SIDE[o.side] || o.side)}</span></td><td><b>${esc(o.ticker)}</b>${why}</td><td>${esc(routeLabel(o.route, o.platform))}<small>${esc(qty(o.quantity))} un.</small></td><td>${esc(brl(o.gross))}</td><td>${esc(brl(num(o.cost) + num(o.tax)))}<small>IR ${esc(brl(o.tax))}</small></td><td>${esc(brl(ret))}</td><td>${esc(brl(adj))}</td><td>${esc(brl(o.gain_net))}</td><td>${esc(years(o.breakeven_h))}${pair}</td></tr>`;
     }).join('');
-    return `<div class="table-wrap"><table class="rb-table"><thead><tr><th>Lado</th><th>Ativo</th><th>Rota e quantidade</th><th>Valor</th><th>Custo + IR</th><th>Retorno esperado (R$ em H)</th><th>Ajuste de metas</th><th>Melhora no objetivo</th><th>Retorno do custo</th></tr></thead><tbody>${rows}</tbody></table></div><p class="form-hint">Melhora no objetivo = retorno esperado no horizonte + ajuste de metas (aproximação das metas de classe e região, em reais equivalentes) − custos − IR. Não é dinheiro a receber.</p>`;
+    return `<div class="table-wrap"><table class="rb-table"><thead><tr><th>Lado</th><th>Ativo</th><th>Rota e quantidade</th><th>Valor</th><th>Custo + IR</th><th>Retorno esperado (R$ em H)</th><th>Ajuste de metas</th><th>Melhora no objetivo</th><th>Retorno do custo</th></tr></thead><tbody>${rows}</tbody></table></div><p class="form-hint">Melhora no objetivo = retorno esperado no horizonte + ajuste de metas (aproximação das metas de classe e região e diversificação por setor e correlação, em reais equivalentes) − custos − IR. Não é dinheiro a receber.</p>`;
   }
 
   function swapsBlock(r) {
@@ -218,6 +234,33 @@
     return `<h3 class="rb-sub">Candidatos a venda por tese</h3>` + (t.length
       ? `<ul class="rb-list">${t.map(x => `<li><b>${esc(x.ticker)}</b>: ${arr(x.triggers).map(esc).join(', ')} <small>(${esc(x.reason)})</small></li>`).join('')}</ul>`
       : '<p class="rb-empty">Nenhum ativo da carteira acionou gatilho de tese.</p>');
+  }
+
+  // Diversificação: correlação média, pares, grupos (com peso e teto), ativos sem dados e uso do limite de ativos.
+  function diversificationBlock(r) {
+    const d = r.diversification && typeof r.diversification === 'object' ? r.diversification : null;
+    if (!d) return '';
+    const c = d.mean_correlation && typeof d.mean_correlation === 'object' ? d.mean_correlation : {}, h = d.sector_hhi && typeof d.sector_hhi === 'object' ? d.sector_hhi : {};
+    const rho = v => (typeof v === 'number' && isFinite(v) ? v.toFixed(2).replace('.', ',') : 'sem dados');
+    const hhi = v => (typeof v === 'number' && isFinite(v) ? v.toFixed(3).replace('.', ',') : 'sem dados');
+    const pairs = objs(d.top_pairs), groups = objs(d.clusters), miss = arr(d.missing);
+    const kp = c.known_pct && typeof c.known_pct === 'object' ? c.known_pct.after : null;
+    const known = typeof kp === 'number' && isFinite(kp) ? ` · ${esc(Math.round(kp))}% dos pares com dado` : '';
+    const inp = r.inputs && typeof r.inputs === 'object' ? r.inputs : {};
+    const lim = n => (num(n) > 0 ? esc(num(n)) : 'ilimitado');
+    const capLine = r.mode === 'aporte' || (r.mode === 'venda_dirigida' && !inp.keep_cash)
+      ? `<li>Ativos usados: <b>${esc(num(d.assets_bought))} de ${lim(d.max_assets)}</b> <small>(ativos diferentes comprados com o aporte)</small></li>` : '';
+    const swapLine = r.mode === 'realocacao' || (r.mode === 'aporte' && inp.allow_reallocation)
+      ? `<li>Ativos comprados nas trocas: <b>${esc(num(d.swap_assets_bought))} de ${lim(d.swap_max_assets)}</b> <small>(ativos diferentes comprados nas trocas, inclusive os que você já tinha)</small></li>` : '';
+    const items = [
+      `<li>Correlação média entre os ativos: <b>${esc(rho(c.before))} → ${esc(rho(c.after))}</b> <small>(0 = independentes, 1 = andam juntos; quanto menor, mais diversificado${known}; pares sem dado usam a média da classe ou o valor padrão)</small></li>`,
+      `<li>Concentração por setor (HHI): <b>${esc(hhi(h.before))} → ${esc(hhi(h.after))}</b> <small>(1 = tudo num setor só)</small></li>`,
+      capLine, swapLine,
+      pairs.length ? `<li>Pares mais correlacionados: ${pairs.map(p => `<b>${esc(p.a)}</b> e <b>${esc(p.b)}</b> (${esc(rho(p.rho))})`).join('; ')}</li>` : '<li>Pares mais correlacionados: nenhum par com correlação conhecida na carteira.</li>',
+      groups.length ? `<li>Grupos muito correlacionados: ${groups.map(g => `<b>${arr(g.tickers).map(esc).join(', ')}</b> ${esc(pct(g.weight))} da carteira (teto ${esc(pct(g.limit, 0))})`).join('; ')}<small>Os grupos se encadeiam: se A~B e B~C, A, B e C ficam no mesmo grupo.</small></li>` : '',
+      miss.length ? `<li>Sem dados de correlação (usada a média da classe ou o valor padrão): ${miss.map(esc).join(', ')}</li>` : '',
+    ].filter(Boolean);
+    return `<h3 class="rb-sub">Diversificação</h3><ul class="rb-list rb-div">${items.join('')}</ul>`;
   }
 
   function cashBlock(r) {
@@ -238,6 +281,31 @@
   function summary(r) {
     const b = r.before || {}, a = r.after || {};
     return `<div class="rb-cards"><div class="rb-card"><span>Modo</span><b>${esc(MODE_LABEL[r.mode] || r.mode)}</b><small>perfil ${esc(r.profile)}</small></div><div class="rb-card"><span>Retorno esperado</span><b>${esc(pct(b.expected_return_pct, 2))} → ${esc(pct(a.expected_return_pct, 2))}</b><small>ao ano, antes → depois</small></div><div class="rb-card"><span>Patrimônio</span><b>${esc(brl(b.total))} → ${esc(brl(a.total))}</b><small>${r.mode === 'resgate' ? 'inclui o caixa levantado' : 'inclui o caixa'}</small></div><div class="rb-card"><span>IR e custos</span><b>${esc(brl(num(r.taxes && r.taxes.total) + objs(r.operations).reduce((s, o) => s + num(o.cost), 0)))}</b><small>estimativa</small></div></div>`;
+  }
+
+  // Campo "Máx. de ativos" (Task 4): "Do perfil" (nada enviado: vale o max_new_assets do perfil, 3 no
+  // padrao), 1 a 10 e Ilimitado (0). D10: o painel so manda max_assets quando voce escolhe um numero.
+  // valor lembrado so se for um inteiro de 0 a 10 escrito por extenso; qualquer outra coisa = do perfil (null)
+  const parseMax = raw => (typeof raw === 'string' || typeof raw === 'number') && /^(10|[0-9])$/.test(String(raw)) ? Number(raw) : null;
+  function maxAssetsField(raw) {
+    const cur = parseMax(raw), sel = cur === null ? '' : String(cur);
+    const list = [['', 'Do perfil']].concat([...Array(10)].map((_, i) => [String(i + 1), String(i + 1)]), [['0', 'Ilimitado']]);
+    const opts = list.map(([v, t]) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(t)}</option>`).join('');
+    return `<div class="field"><label for="rb-max-assets">Máx. de ativos</label><select id="rb-max-assets" name="max_assets">${opts}</select><small class="form-hint">Quantos ativos diferentes a simulação pode comprar (reforçar um ativo já comprado nesta simulação não conta). "Do perfil" usa o valor do perfil (3 no padrão).</small></div>`;
+  }
+
+  // Corpo do pedido a partir dos campos do formulario (puro, testado no node). max_assets so vai quando
+  // um numero foi escolhido (D10); "Do perfil" deixa valer o perfil, inclusive um perfil seu.
+  function requestBody(d, keepCash, allowReallocation) {
+    const body = { mode: d.mode, profile: String(d.profile || 'padrao').trim() || 'padrao', keep_cash: !!keepCash, allow_reallocation: !!allowReallocation };
+    if (d.amount !== undefined && d.amount !== '') body.amount = Number(d.amount);
+    if (d.asset_id) body.asset_id = Number(d.asset_id);
+    if (d.quantity !== undefined && d.quantity !== '') body.quantity = Number(d.quantity);
+    const targets = regionTargets({ US: d.region_US, GLOBAL: d.region_GLOBAL, EM: d.region_EM });
+    if (targets) body.region_targets = targets;
+    const max = parseMax(d.max_assets);
+    if (max !== null) body.max_assets = max;
+    return body;
   }
 
   // Metas regionais do formulario (R37): as tres preenchidas, ou todas vazias (sem metas -> null).
@@ -270,7 +338,7 @@
       + `<h3 class="rb-sub">Retorno esperado por operação</h3>${chartWaterfall(r)}`
       + `<h3 class="rb-sub">Ranking dos candidatos</h3>${chartRanking(r)}`
       + `<h3 class="rb-sub">Custos, IR e isenção do mês</h3>${chartTaxes(r)}`
-      + `<h3 class="rb-sub">Operações</h3>${opsTable(r)}${swapsBlock(r)}${thesisBlock(r)}${cashBlock(r)}${sourcesBlock(r)}`
+      + `<h3 class="rb-sub">Operações</h3>${opsTable(r)}${swapsBlock(r)}${thesisBlock(r)}${diversificationBlock(r)}${cashBlock(r)}${sourcesBlock(r)}`
       + `<p class="rb-disclaimer">${esc(DISCLAIMER)}</p></div>`;
   }
 
@@ -282,6 +350,10 @@
     const STORE = 'rb-region-targets';
     const saved = () => { try { const v = JSON.parse(w.localStorage.getItem(STORE) || 'null'); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
     const remember = t => { try { if (t) w.localStorage.setItem(STORE, JSON.stringify(t)); else w.localStorage.removeItem(STORE); } catch (e) { /* sem armazenamento local */ } };
+
+    const MAX_STORE = 'rb-max-assets';
+    const savedMax = () => { try { return parseMax(w.localStorage.getItem(MAX_STORE)); } catch (e) { return null; } };
+    const rememberMax = n => { try { if (n === null) w.localStorage.removeItem(MAX_STORE); else w.localStorage.setItem(MAX_STORE, String(n)); } catch (e) { /* sem armazenamento local */ } };
 
     function panel() {
       const assets = (typeof S !== 'undefined' && S && S.assets ? S.assets : []).map(a => [String(a.id), a.ticker]);
@@ -296,6 +368,7 @@
 <div class="field"><label for="rb-qty">Quantidade (venda dirigida)</label><input id="rb-qty" name="quantity" type="number" step="any" min="0" inputmode="decimal"></div>
 <div class="field"><label class="check"><input type="checkbox" name="keep_cash">Manter o caixa da venda</label><label class="check"><input type="checkbox" name="allow_reallocation">Permitir realocação (vender para comprar)</label></div>
 ${Object.keys(REGION_LABEL).map(region).join('')}
+${maxAssetsField(savedMax())}
 </div><p class="form-hint">Metas regionais: as três somando 100%, lembradas neste navegador. Vazias, a região não pesa no objetivo.</p><div class="form-error" role="alert" id="rb-error"${error ? ' style="display:block"' : ''}>${esc(error)}</div>
 <div class="actions"><button class="button" type="submit">Simular</button><button class="button secondary" type="button" id="rb-import">Importar JSON</button><button class="button secondary" type="button" id="rb-export" title="Baixa a carteira em JSON para usar com tools/rebalance_sim.py">Exportar snapshot</button><input type="file" id="rb-file" accept="application/json,.json" hidden></div></form>
 <div id="rb-result" aria-live="polite">${report ? rebalanceHTML(report) : ''}</div></details>`;
@@ -305,13 +378,10 @@ ${Object.keys(REGION_LABEL).map(region).join('')}
     function fail(msg) { error = msg; const e = q('#rb-error'); if (e) { e.textContent = msg; e.style.display = 'block'; } }
 
     function request(f) {
-      const d = Object.fromEntries(new FormData(f)), body = { mode: d.mode, profile: String(d.profile || 'padrao').trim() || 'padrao', keep_cash: !!f.elements.keep_cash.checked, allow_reallocation: !!f.elements.allow_reallocation.checked };
-      if (d.amount !== '') body.amount = Number(d.amount);
-      if (d.asset_id) body.asset_id = Number(d.asset_id);
-      if (d.quantity !== '') body.quantity = Number(d.quantity);
-      const targets = regionTargets({ US: d.region_US, GLOBAL: d.region_GLOBAL, EM: d.region_EM });
-      remember(targets);
-      if (targets) body.region_targets = targets;
+      const d = Object.fromEntries(new FormData(f));
+      const body = requestBody(d, f.elements.keep_cash.checked, f.elements.allow_reallocation.checked);
+      remember(body.region_targets || null);
+      rememberMax(body.max_assets === undefined ? null : body.max_assets);
       return body;
     }
 
@@ -354,6 +424,6 @@ ${Object.keys(REGION_LABEL).map(region).join('')}
     });
   }
 
-  if (typeof module !== 'undefined' && module.exports) module.exports = { rebalanceHTML, regionTargets };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { rebalanceHTML, regionTargets, maxAssetsField, parseMax, requestBody };
   if (typeof window !== 'undefined' && typeof document !== 'undefined') wire();
 })();

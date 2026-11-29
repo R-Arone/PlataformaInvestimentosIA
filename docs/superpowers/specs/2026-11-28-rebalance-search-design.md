@@ -39,3 +39,9 @@ Simulação local. Não envia ordens. Premissas de retorno são do usuário, nã
 - JSON: operações na ordem escolhida (rota, custo, ganho, H de equilíbrio, motivo por termo); ranking completo com bloqueios; antes × depois (classe, região, risco, retorno esperado); IR e vendas do mês × R$ 20 mil; candidatos a venda por tese não executados; caixa (Tesouro Selic, "falta de oportunidade").
 - Resumo no terminal. Painel na aba Aportes do app, com SVG no estilo atual: antes × depois com metas/bandas; fluxo do dinheiro por rota; cascata do retorno esperado; ranking; custos/IR/limite de 20 mil.
 - Testes com carteira fictícia. Somente local por enquanto.
+
+## Adendo (29/11/2026): diversificação e limite de ativos
+- Setor: além do limite duro por setor, penalidade suave de concentração (Σ peso² por setor), para preferir espalhar mesmo abaixo do teto. ETFs setoriais contam no setor deles; ETF amplo e RF ficam fora.
+- Correlação: penalidade no objetivo (correlação ponderada entre pares da carteira) e regra de grupos (ativos com correlação ≥ 0,8 formam um grupo; grupo com teto de 25%). Janela de 1 ano de retornos diários em reais do histórico local, mínimo de 60 observações em comum; RF com correlação 0; ativo sem dados usa uma correlação padrão e gera aviso.
+- Máximo de ativos por aporte: padrão 3, com opção ilimitada; conta ativos que recebem compra na simulação, não o caixa estacionado no Tesouro Selic. Editável no painel e no terminal.
+- Exibição: no ranking (quanto cada candidato perde por setor e por correlação, e o bloqueio pelo limite de ativos) e no relatório (correlação média antes/depois, pares mais correlacionados, grupos, concentração setorial, ativos sem dados).
