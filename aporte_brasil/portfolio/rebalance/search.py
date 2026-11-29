@@ -48,6 +48,7 @@ class Move:
     before: object = None  # SimState de partida
     cfg: Config | None = None
     built: object = None  # SimState ja montado na avaliacao (regra/termo sem atalho)
+    diversification: tuple = (0, 0)  # (setor, correlacao): variacao dos dois termos neste passo, centavos
 
     @property
     def after(self):
@@ -187,17 +188,21 @@ def _evaluate(state, asset, route, cfg: Config, base_score: int, divisor: int | 
         built = portfolio.buy(state, asset.id, route.key, route.platform, qty, cfg)
         violations = rules.check(state, built, cfg)
     if violations:
-        return _blocked(asset, route, f"Regra: {violations[0]['rule']}")
+        return _blocked(asset, route, rules.block_reason(state, cfg, violations, asset, gross))
     spent = gross + cost
+    parts: dict = {}
     after_score = None if built else objective.score_after_buy(state, cfg, asset, route.key, route.platform,
-                                                               gross, cost)
+                                                               gross, cost, parts=parts)
     if after_score is None:
         built = built or portfolio.buy(state, asset.id, route.key, route.platform, qty, cfg)
-        after_score = objective.score(built, cfg)['total']
+        scored = objective.score(built, cfg)
+        after_score, parts = scored['total'], scored['terms']
+    sector0, corr0 = objective.diversification_terms(state, cfg)
+    delta = (parts['SectorConcentration'] - sector0, parts['CorrelationPenalty'] - corr0)
     gain = (after_score - base_score) / spent if spent > 0 else 0.0
     if gain <= 0:
-        return _blocked(asset, route, BLOCK_NO_GAIN, gain)
-    return Move(asset, route, qty, gain, None, state, cfg, built)
+        return replace(_blocked(asset, route, BLOCK_NO_GAIN, gain), diversification=delta)
+    return Move(asset, route, qty, gain, None, state, cfg, built, delta)
 
 
 def _pairs(state, exclude_issuers):
@@ -232,7 +237,8 @@ def _best(moves: list[Move]) -> Move | None:
 
 def _ranking(moves: list[Move]) -> list[dict]:
     rows = [{'asset_id': m.asset.id, 'ticker': m.asset.ticker, 'route': m.route.key,
-             'platform': m.route.platform, 'gain_per_real': m.gain, 'blocked': m.blocked}
+             'platform': m.route.platform, 'gain_per_real': m.gain, 'blocked': m.blocked,
+             'diversification': {'sector': m.diversification[0], 'correlation': m.diversification[1]}}
             for m in moves]
     rows.sort(key=lambda r: (r['blocked'] is not None,
                              -(r['gain_per_real'] if r['gain_per_real'] is not None else 0.0),

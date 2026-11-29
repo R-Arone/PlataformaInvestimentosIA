@@ -307,6 +307,18 @@ class ClusterRuleTests(unittest.TestCase):
         self.assertLess(after[fx.T0013], before[fx.T0013])  # o grupo vendido melhora...
         self.assertGreater(after[fx.ETFUS11], before.get(fx.ETFUS11, 0.0))  # ...o comprado passa a violar
 
+    def test_block_reason_names_the_worsened_group(self):
+        s = fx.snapshot()
+        st = hold(s, {'T0013': 100, 'ETFBR11': 40, 'ETFUS11': 15})
+        swap = portfolio.sell(st, fx.T0013, 'b3', None, Decimal(10), CFG)
+        swap = portfolio.buy(swap, fx.ETFUS11, 'b3', None, Decimal(10), CFG)
+        viol = [v for v in rules.check(st, swap, CFG, denominator=portfolio.invested(st))
+                if v['rule'] == 'CorrelationCluster']
+        # o grupo T0013/T0023 melhorou (ja estava acima do teto); o que piorou e ETFUS11/EXT01
+        self.assertEqual(rules.block_reason(st, CFG, viol, after=swap, denominator=portfolio.invested(st)),
+                         'Regra: CorrelationCluster (grupo ETFUS11, EXT01: 34,1% > 25%)')
+        self.assertEqual(rules.block_reason(st, CFG, [{'rule': 'IssuerLimit'}]), 'Regra: IssuerLimit')
+
     def test_swap_into_cluster_member_rejected_but_non_cluster_accepted(self):
         """Grupo acima do teto: a troca para um membro do grupo nao acontece (a compra e barrada
         no greedy, por isso o motivo da troca e 'sem destino'); para ativo fora do grupo ela passa."""
@@ -365,7 +377,7 @@ class ClusterRuleTests(unittest.TestCase):
         _final, ranking = search.greedy_buy(st, CFG)
         rows = [r for r in ranking if r['ticker'] == 'T0023']
         self.assertTrue(rows)
-        self.assertEqual(rows[0]['blocked'], 'Regra: CorrelationCluster')
+        self.assertEqual(rows[0]['blocked'], 'Regra: CorrelationCluster (grupo T0013, T0023: 27,6% > 25%)')
 
     def test_greedy_never_ends_with_cluster_above_limit_it_did_not_start_with(self):
         s = fx.snapshot()

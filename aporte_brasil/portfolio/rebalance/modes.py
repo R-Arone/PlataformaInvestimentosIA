@@ -90,7 +90,8 @@ def _trial(state, base: dict, guard_floor: int, position, cfg: Config, budget=No
     net = after['total'] - base['total']
     info = {'net': net, 'cost': cost}
     if violations:
-        return info, f"Regra: {violations[0]['rule']}"
+        return info, rules.block_reason(state, cfg, violations, after=trial,
+                                        denominator=portfolio.invested(state))
     gross = net + cost
     pess_after = pessimistic(trial, cfg)
     if gross < cfg.sell_min_ratio * cost or net < cfg.sell_min_gain_cents:

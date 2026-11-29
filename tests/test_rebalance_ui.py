@@ -191,6 +191,54 @@ class RenderTests(unittest.TestCase):
         for n in (1, 2, 3, 4):
             self.assertRegex(css, rf'\.rb-f{n}\{{[^}}]*stroke-dasharray')
 
+    def test_panel_shows_diversification_escaped(self):
+        rep = build()
+        html = self.render(rep)
+        self.assertIn('<h3 class="rb-sub">Diversificação</h3>', html)
+        self.assertIn('Correlação média', html)
+        self.assertIn('Ativos usados', html)
+        self.assertIn('se encadeiam', html)
+        ranking = html[html.index('id="rb-chart-ranking"'):]
+        ranking = ranking[:ranking.index('</svg>')]
+        self.assertIn('>Setor</text>', ranking)
+        self.assertIn('>Correlação</text>', ranking)
+        self.assertRegex(ranking, r'-R\$ [0-9.]+,[0-9]{2}</text>')  # delta com sinal
+        d = rep['diversification']
+        d['top_pairs'] = [{'a': EVIL, 'b': EVIL, 'rho': 0.9}]
+        d['clusters'] = [{'tickers': [EVIL, 'T2'], 'weight': 30.0, 'limit': 25.0}]
+        d['missing'] = [EVIL]
+        rep['considered'][0]['diversification'] = {'sector': EVIL, 'correlation': EVIL}
+        rep['considered'][1]['blocked'] = 'Regra: CorrelationCluster (grupo ' + EVIL + ': 34% > 25%)'
+        evil = self.render(rep)
+        self.assertNotIn('<img', evil)
+        self.assertIn('&lt;img src=x onerror=1&gt;', evil)
+        self.assertIn('30,0%', evil)
+
+    def test_diversification_missing_or_malformed_never_throws(self):
+        rep = build()
+        for bad in (None, 5, [], {'mean_correlation': 3, 'sector_hhi': [], 'top_pairs': 'x',
+                                  'clusters': [None, 3], 'missing': 'x', 'max_assets': 'a'}):
+            rep['diversification'] = bad
+            html = self.render(rep)
+            self.assertIn('rb-report', html, bad)
+        del rep['diversification']
+        self.assertNotIn('>Diversificação</h3>', self.render(rep))
+        rep = build()
+        for r in rep['considered']:
+            r.pop('diversification', None)
+        self.assertIn('id="rb-chart-ranking"', self.render(rep))
+
+    def test_diversification_no_data_and_unlimited(self):
+        rep = build(snapshot=fx.snapshot(correlations={}))
+        rep['diversification']['max_assets'] = 0
+        html = self.render(rep)
+        self.assertIn('nenhum par com correlação conhecida', html)
+        self.assertIn('Sem dados de correlação', html)
+        self.assertIn('de ilimitado', html)
+        rep['diversification']['mean_correlation'] = {'before': None, 'after': None}
+        self.assertIn('sem dados → sem dados', self.render(rep))
+        self.assertNotIn('Grupos muito correlacionados', html)
+
     def test_ops_table_splits_return_and_targets(self):
         """I6/R38: colunas de retorno esperado, ajuste de metas e melhora no objetivo."""
         rep = build('realocacao', 0, snapshot=overvalued())

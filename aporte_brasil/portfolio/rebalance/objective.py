@@ -308,7 +308,8 @@ class SoftRules:
 TARGET_TERMS = ('ClassDeviation', 'RegionDeviation', 'SectorConcentration', 'CorrelationPenalty',
                 'SoftRules')  # "ajuste de metas" (R38)
 
-TERMS = (ExpectedReturn(), ClassDeviation(), RegionDeviation(), SectorConcentration(), CorrelationPenalty(), Costs(), Taxes(), SoftRules())
+SECTOR_TERM, CORRELATION_TERM = SectorConcentration(), CorrelationPenalty()
+TERMS = (ExpectedReturn(), ClassDeviation(), RegionDeviation(), SECTOR_TERM, CORRELATION_TERM, Costs(), Taxes(), SoftRules())
 
 
 def score(state, cfg: Config, terms=TERMS) -> dict:
@@ -316,10 +317,16 @@ def score(state, cfg: Config, terms=TERMS) -> dict:
     return {'total': sum(vals.values()), 'terms': vals}
 
 
+def diversification_terms(state, cfg: Config) -> tuple:
+    """(SectorConcentration, CorrelationPenalty) do estado, em centavos."""
+    return SECTOR_TERM.value(state, cfg), CORRELATION_TERM.value(state, cfg)
+
+
 def score_after_buy(state, cfg: Config, asset, route_key: str, platform, gross: int, cost: int,
-                    terms=TERMS) -> int | None:
+                    terms=TERMS, parts: dict | None = None) -> int | None:
     """score(buy(state, ...))['total'] sem montar o estado (I1/R33). None quando algum termo nao
-    sabe calcular assim (ex.: regras em modo suave): o chamador monta o estado e usa score()."""
+    sabe calcular assim (ex.: regras em modo suave): o chamador monta o estado e usa score().
+    `parts`, se dado, recebe o valor de cada termo depois da compra (o ranking mostra a diversificacao)."""
     if any(not rules.is_hard(r, cfg) for r in rules.RULES):
         return None
     key = (asset.id, route_key, platform)
@@ -330,5 +337,8 @@ def score_after_buy(state, cfg: Config, asset, route_key: str, platform, gross: 
             if t.name == 'SoftRules':  # sem regra suave o termo vale 0
                 continue
             return None
-        total += fn(state, cfg, asset, key, gross, cost)
+        v = fn(state, cfg, asset, key, gross, cost)
+        if parts is not None:
+            parts[t.name] = v
+        total += v
     return total

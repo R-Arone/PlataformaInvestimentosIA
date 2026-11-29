@@ -135,6 +135,54 @@ class CorrelationCluster:
     def violation(self, state, cfg, denominator=None):
         return sum(self.breakdown(state, cfg, denominator).values())
 
+    @staticmethod
+    def groups(state, cfg, extra: dict | None = None, denominator=None) -> list:
+        """Grupos do snapshot com tickers (todos os membros), peso (% do investido, mais `extra`
+        = {id do ativo: centavos} se dado) e teto. Para explicar o bloqueio ao usuario (D4)."""
+        snap = state.snapshot
+        by_id = {a.id: a for a in snap.assets}
+        extra = extra or {}
+        inv = (portfolio.invested(state) if denominator is None else denominator) + sum(extra.values())
+        held: dict = {}
+        for asset, _rk, _plat, value in portfolio.iter_values(state):
+            held[asset.id] = held.get(asset.id, 0) + value
+        for i, v in extra.items():
+            held[i] = held.get(i, 0) + v
+        out = []
+        for g in correlation.clusters(snap, cfg):
+            weight = sum(held.get(i, 0) for i in g) / inv * 100 if inv else 0.0
+            out.append({'ids': sorted(g), 'tickers': sorted(by_id[i].ticker for i in g), 'weight': weight,
+                        'limit': cfg.corr_cluster_limit_pct})
+        return out
+
+
+def _fmt_pct(v: float) -> str:
+    return f'{v:.1f}'.rstrip('0').rstrip('.').replace('.', ',')
+
+
+def cluster_reason(group: dict) -> str:
+    """'Regra: CorrelationCluster (grupo T1, T2: 34% > 25%)' (D4)."""
+    return (f"Regra: CorrelationCluster (grupo {', '.join(group['tickers'])}: "
+            f"{_fmt_pct(group['weight'])}% > {_fmt_pct(group['limit'])}%)")
+
+
+def block_reason(state, cfg: Config, violations: list, asset=None, gross: int = 0, after=None,
+                 denominator=None) -> str:
+    """Motivo 'Regra: X' da 1a regra violada; o teto de grupo nomeia o grupo (D4). Compra: `asset`/`gross`
+    no estado de partida; troca: `after` (estado depois) com o `denominator` fixo (R22)."""
+    name = violations[0]['rule']
+    if name != 'CorrelationCluster':
+        return f'Regra: {name}'
+    if asset is not None:
+        groups = [g for g in CorrelationCluster.groups(state, cfg, {asset.id: gross}) if asset.id in g['ids']]
+    else:
+        rule = CorrelationCluster()
+        was, now = rule.breakdown(state, cfg), rule.breakdown(after, cfg, denominator)
+        groups = [g for g in CorrelationCluster.groups(after, cfg, denominator=denominator)
+                  if now.get(min(g['ids']), 0.0) > was.get(min(g['ids']), 0.0) + EPS]  # os que pioraram
+    over = [g for g in groups if g['weight'] > g['limit']]
+    return cluster_reason(max(over, key=lambda g: g['weight'])) if over else f'Regra: {name}'
+
 
 class ClassBand:
     name, hard = 'ClassBand', True

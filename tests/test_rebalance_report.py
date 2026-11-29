@@ -53,6 +53,101 @@ class ReportTests(unittest.TestCase):
                 self.assertIn(key, op)
         json.dumps(rep)
 
+    def test_report_has_diversification(self):
+        rep = build_from_fixture(mode='aporte', amount=1_000_000)
+        d = rep['diversification']
+        self.assertEqual(set(d), {'mean_correlation', 'sector_hhi', 'top_pairs', 'clusters', 'missing',
+                                  'max_assets', 'assets_bought'})
+        self.assertEqual(d['top_pairs'][0], {'a': 'T0013', 'b': 'T0023', 'rho': 0.85})
+        self.assertLessEqual(len(d['top_pairs']), 5)
+        self.assertEqual([p['rho'] for p in d['top_pairs']], sorted((p['rho'] for p in d['top_pairs']), reverse=True))
+        self.assertLessEqual(d['assets_bought'], d['max_assets'])
+        self.assertEqual(d['max_assets'], 3)
+        self.assertEqual(set(d['mean_correlation']), {'before', 'after'})
+        self.assertEqual(set(d['sector_hhi']), {'before', 'after'})
+        for g in d['clusters']:
+            self.assertEqual(set(g), {'tickers', 'weight', 'limit'})
+            self.assertEqual(g['limit'], 25.0)
+            self.assertGreater(g['weight'], 0)
+        self.assertEqual(d['missing'], sorted(d['missing']))
+        for key in ('lambda_sector', 'lambda_corr', 'corr_default', 'corr_cluster_threshold',
+                    'corr_cluster_limit_pct', 'corr_min_obs', 'corr_window_days', 'max_new_assets',
+                    'max_swap_new_assets'):
+            self.assertIn(key, rep['premises'])
+        json.dumps(rep)
+
+    def test_top_pairs_use_only_known_correlations_among_held(self):
+        snap = fx.snapshot(correlations={'1:2': 0.85, '1:3': 0.6, '1:4': 0.7, '2:3': 0.2, '2:4': 0.1,
+                                         '3:4': 0.3, '1:9': 0.99})
+        d = build_from_fixture(snapshot=snap, mode='aporte', amount=0)['diversification']
+        names = [(p['a'], p['b']) for p in d['top_pairs']]
+        self.assertEqual(len(names), 5)
+        self.assertEqual(names[0], ('T0013', 'T0023'))
+        self.assertNotIn(0.99, [p['rho'] for p in d['top_pairs']])  # par com renda fixa nao entra
+        # sem nenhum par conhecido: lista vazia (o padrao nao e um dado)
+        none = build_from_fixture(snapshot=fx.snapshot(correlations={}), mode='aporte', amount=0)
+        self.assertEqual(none['diversification']['top_pairs'], [])
+        self.assertEqual(none['diversification']['clusters'], [])
+
+    def test_clusters_list_members_weight_and_limit(self):
+        d = build_from_fixture(mode='aporte', amount=0)['diversification']
+        groups = {tuple(g['tickers']): g for g in d['clusters']}
+        self.assertIn(('T0013', 'T0023'), groups)
+        self.assertEqual(groups[('T0013', 'T0023')]['limit'], 25.0)
+
+    def test_summary_text_has_diversification_section(self):
+        rep = build_from_fixture(mode='aporte', amount=1_000_000)
+        text = report.summary_text(rep)
+        self.assertIn('\nDiversificação\n', text)
+        self.assertIn('Correlação média:', text)
+        self.assertIn('Ativos usados:', text)
+        self.assertIn('T0013/T0023 0.85', text)
+        self.assertIn('se encadeiam', text)  # nota de que os grupos encadeiam
+        self.assertIn('Grupo ', text)
+
+    def test_ranking_rows_have_diversification_deltas(self):
+        rep, result, snap, cfg = full(mode='aporte', amount=1_000_000)
+        rows = rep['considered']
+        self.assertTrue(rows)
+        for r in rows:
+            self.assertEqual(set(r['diversification']), {'sector', 'correlation'})
+            self.assertIsInstance(r['diversification']['sector'], int)
+            self.assertIsInstance(r['diversification']['correlation'], int)
+        # bloqueado antes de avaliar: 0
+        quote = [r for r in rows if r['blocked'] and 'Cotação' in r['blocked']]
+        for r in quote:
+            self.assertEqual(r['diversification'], {'sector': 0, 'correlation': 0})
+
+    def test_ranking_deltas_equal_term_changes_of_the_step(self):
+        snap = fx.snapshot()
+        cfg = config.load()
+        st = portfolio.initial(snap, 1_000_000)
+        moves = [m for m in search._moves(st, cfg) if m.blocked is None]
+        self.assertTrue(moves)
+        s0 = objective.score(st, cfg)['terms']
+        for m in moves:
+            t = objective.score(m.after, cfg)['terms']
+            self.assertEqual(m.diversification, (t['SectorConcentration'] - s0['SectorConcentration'],
+                                                 t['CorrelationPenalty'] - s0['CorrelationPenalty']), m.asset.ticker)
+        rows = search._ranking(moves)
+        self.assertEqual({(r['ticker'], r['route']) for r in rows},
+                         {(m.asset.ticker, m.route.key) for m in moves})
+
+    def test_ranking_deltas_without_fast_path_match(self):
+        """Regra suave desliga o atalho de score_after_buy: o delta sai do estado montado e e o mesmo."""
+        from dataclasses import replace
+        snap = fx.snapshot()
+        cfg = config.load()
+        soft = replace(cfg, rule_modes={**cfg.rule_modes, 'IssuerLimit': 'soft'})
+        st = portfolio.initial(snap, 1_000_000)
+        s0 = objective.score(st, soft)['terms']
+        moves = [m for m in search._moves(st, soft) if m.blocked is None]
+        self.assertTrue(moves)
+        for m in moves:
+            t = objective.score(m.after, soft)['terms']
+            self.assertEqual(m.diversification, (t['SectorConcentration'] - s0['SectorConcentration'],
+                                                 t['CorrelationPenalty'] - s0['CorrelationPenalty']))
+
     def test_bands_targets_and_risk_entries(self):
         rep = build_from_fixture()
         cls = {c['key']: c for c in rep['after']['classes']}

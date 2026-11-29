@@ -159,21 +159,31 @@
     if (!rows.length) return empty(id, label, 'Nenhum ativo foi considerado.');
     const ok = rows.filter(x => !x.blocked).sort((a, b) => num(b.gain_per_real) - num(a.gain_per_real));
     const shown = [...ok, ...rows.filter(x => x.blocked)].slice(0, 20);
-    const max = Math.max(1e-9, ...ok.map(x => Math.abs(num(x.gain_per_real)))), X0 = 210, W = 440, ROW = 24;
-    let body = '';
+    // colunas "Setor" e "Correlação": variação do termo no passo (R$ com sinal), à direita das barras
+    const max = Math.max(1e-9, ...ok.map(x => Math.abs(num(x.gain_per_real)))), X0 = 210, W = 300, ROW = 24, HEAD = 22;
+    const C1 = 790, C2 = 880;
+    const sgn = c => (num(c) > 0 ? '+' : '') + brl(c);
+    const dv = x => (x.diversification && typeof x.diversification === 'object' ? x.diversification : {});
+    let body = `<text x="${C1}" y="14" text-anchor="end" class="rb-t-head">Setor</text><text x="${C2}" y="14" text-anchor="end" class="rb-t-head">Correlação</text>`;
     shown.forEach((x, i) => {
-      const y = 8 + i * ROW, name = esc(clip(x.ticker, 14) + ' · ' + routeLabel(x.route, x.platform));
+      const y = HEAD + 8 + i * ROW, name = esc(clip(x.ticker, 14) + ' · ' + routeLabel(x.route, x.platform));
+      const d = dv(x), none = !num(d.sector) && !num(d.correlation);
       body += `<text x="${X0 - 8}" y="${y + 13}" text-anchor="end" class="rb-t">${name}</text>`;
       if (x.blocked) {
-        body += `<rect x="${X0}" y="${y}" width="${W}" height="16" class="rb-blocked"><title>${esc(x.ticker)} bloqueado: ${esc(x.blocked)}</title></rect><text x="${X0 + 6}" y="${y + 12}" class="rb-t-small">${esc(clip(x.blocked, 62))}</text>`;
+        // sem variação (bloqueado antes de avaliar): o motivo ocupa a largura toda, inclusive as colunas
+        const w = none ? C2 - X0 : W, lim = none ? 100 : 46;
+        body += `<rect x="${X0}" y="${y}" width="${w}" height="16" class="rb-blocked"><title>${esc(x.ticker)} bloqueado: ${esc(x.blocked)}</title></rect><text x="${X0 + 6}" y="${y + 12}" class="rb-t-small">${esc(clip(x.blocked, lim))}</text>`;
       } else {
         const g = num(x.gain_per_real), w = Math.max(1.5, Math.abs(g) / max * W);
         body += `<rect x="${X0}" y="${y}" width="${w}" height="16" class="${g >= 0 ? 'rb-bar-after' : 'rb-wf-down'}"><title>${esc(x.ticker)}: ganho por real ${g.toFixed(3).replace('.', ',')}</title></rect><text x="${X0 + w + 6}" y="${y + 12}" class="rb-t-small">${g.toFixed(3).replace('.', ',')}</text>`;
       }
+      if (!(x.blocked && none)) {
+        body += `<text x="${C1}" y="${y + 12}" text-anchor="end" class="rb-t-small"><title>Variação do termo de concentração por setor neste passo</title>${esc(sgn(d.sector))}</text><text x="${C2}" y="${y + 12}" text-anchor="end" class="rb-t-small"><title>Variação do termo de correlação neste passo</title>${esc(sgn(d.correlation))}</text>`;
+      }
     });
     const extra = rows.length > shown.length ? `Mostrando ${shown.length} de ${rows.length}.` : 'Ganho esperado por real investido; bloqueados em cinza.';
-    body += `<text x="${X0}" y="${shown.length * ROW + 26}" class="rb-t-small">${esc(extra)}</text>`;
-    return svg(id, 720, shown.length * ROW + 40, label, body);
+    body += `<text x="${X0}" y="${HEAD + shown.length * ROW + 26}" class="rb-t-small">${esc(extra)}</text><text x="${X0}" y="${HEAD + shown.length * ROW + 40}" class="rb-t-small">Setor e Correlação: variação desses termos no passo (R$; negativo = piora).</text>`;
+    return svg(id, 900, HEAD + shown.length * ROW + 54, label, body);
   }
 
   // 5. Custos, IR e vendas do mes x isencao.
@@ -197,7 +207,7 @@
       const im = o.reason && o.reason.imposto;
       const why = im ? `<small>${im.exempt ? 'Isento (vendas do mês abaixo do limite)' : 'Ganho ' + esc(brl(im.gain_cents)) + ', tributável ' + esc(brl(im.taxable_cents))}${im.crossed_exemption ? ' · cruza a isenção' : ''}</small>` : '';
       const td = o.terms_delta && typeof o.terms_delta === 'object' ? o.terms_delta : {};
-      const ret = o.return_delta ?? td.ExpectedReturn, adj = o.targets_delta ?? (num(td.ClassDeviation) + num(td.RegionDeviation) + num(td.SoftRules));
+      const ret = o.return_delta ?? td.ExpectedReturn, adj = o.targets_delta ?? (num(td.ClassDeviation) + num(td.RegionDeviation) + num(td.SectorConcentration) + num(td.CorrelationPenalty) + num(td.SoftRules));
       const pair = arr(o.swap).length ? '<small>troca: inclui a venda</small>' : '';
       return `<tr><td><span class="tag ${o.side === 'buy' ? 'good' : 'warn'}">${esc(SIDE[o.side] || o.side)}</span></td><td><b>${esc(o.ticker)}</b>${why}</td><td>${esc(routeLabel(o.route, o.platform))}<small>${esc(qty(o.quantity))} un.</small></td><td>${esc(brl(o.gross))}</td><td>${esc(brl(num(o.cost) + num(o.tax)))}<small>IR ${esc(brl(o.tax))}</small></td><td>${esc(brl(ret))}</td><td>${esc(brl(adj))}</td><td>${esc(brl(o.gain_net))}</td><td>${esc(years(o.breakeven_h))}${pair}</td></tr>`;
     }).join('');
@@ -218,6 +228,25 @@
     return `<h3 class="rb-sub">Candidatos a venda por tese</h3>` + (t.length
       ? `<ul class="rb-list">${t.map(x => `<li><b>${esc(x.ticker)}</b>: ${arr(x.triggers).map(esc).join(', ')} <small>(${esc(x.reason)})</small></li>`).join('')}</ul>`
       : '<p class="rb-empty">Nenhum ativo da carteira acionou gatilho de tese.</p>');
+  }
+
+  // Diversificação: correlação média, pares, grupos (com peso e teto), ativos sem dados e uso do limite de ativos.
+  function diversificationBlock(r) {
+    const d = r.diversification && typeof r.diversification === 'object' ? r.diversification : null;
+    if (!d) return '';
+    const c = d.mean_correlation && typeof d.mean_correlation === 'object' ? d.mean_correlation : {}, h = d.sector_hhi && typeof d.sector_hhi === 'object' ? d.sector_hhi : {};
+    const rho = v => (typeof v === 'number' && isFinite(v) ? v.toFixed(2).replace('.', ',') : 'sem dados');
+    const hhi = v => (typeof v === 'number' && isFinite(v) ? v.toFixed(3).replace('.', ',') : 'sem dados');
+    const pairs = objs(d.top_pairs), groups = objs(d.clusters), miss = arr(d.missing);
+    const max = num(d.max_assets), items = [
+      `<li>Correlação média entre os ativos: <b>${esc(rho(c.before))} → ${esc(rho(c.after))}</b> <small>(0 = independentes, 1 = andam juntos; quanto menor, mais diversificado)</small></li>`,
+      `<li>Concentração por setor (HHI): <b>${esc(hhi(h.before))} → ${esc(hhi(h.after))}</b> <small>(1 = tudo num setor só)</small></li>`,
+      `<li>Ativos usados: <b>${esc(num(d.assets_bought))} de ${max > 0 ? esc(max) : 'ilimitado'}</b> <small>(ativos diferentes comprados com o aporte)</small></li>`,
+      pairs.length ? `<li>Pares mais correlacionados: ${pairs.map(p => `<b>${esc(p.a)}</b> e <b>${esc(p.b)}</b> (${esc(rho(p.rho))})`).join('; ')}</li>` : '<li>Pares mais correlacionados: nenhum par com correlação conhecida na carteira.</li>',
+      groups.length ? `<li>Grupos muito correlacionados: ${groups.map(g => `<b>${arr(g.tickers).map(esc).join(', ')}</b> ${esc(pct(g.weight))} da carteira (teto ${esc(pct(g.limit, 0))})`).join('; ')}<small>Os grupos se encadeiam: se A~B e B~C, A, B e C ficam no mesmo grupo.</small></li>` : '',
+      miss.length ? `<li>Sem dados de correlação (usado o valor padrão): ${miss.map(esc).join(', ')}</li>` : '',
+    ].filter(Boolean);
+    return `<h3 class="rb-sub">Diversificação</h3><ul class="rb-list rb-div">${items.join('')}</ul>`;
   }
 
   function cashBlock(r) {
@@ -281,7 +310,7 @@
       + `<h3 class="rb-sub">Retorno esperado por operação</h3>${chartWaterfall(r)}`
       + `<h3 class="rb-sub">Ranking dos candidatos</h3>${chartRanking(r)}`
       + `<h3 class="rb-sub">Custos, IR e isenção do mês</h3>${chartTaxes(r)}`
-      + `<h3 class="rb-sub">Operações</h3>${opsTable(r)}${swapsBlock(r)}${thesisBlock(r)}${cashBlock(r)}${sourcesBlock(r)}`
+      + `<h3 class="rb-sub">Operações</h3>${opsTable(r)}${swapsBlock(r)}${thesisBlock(r)}${diversificationBlock(r)}${cashBlock(r)}${sourcesBlock(r)}`
       + `<p class="rb-disclaimer">${esc(DISCLAIMER)}</p></div>`;
   }
 
