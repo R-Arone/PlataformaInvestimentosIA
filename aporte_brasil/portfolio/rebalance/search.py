@@ -68,6 +68,25 @@ def _blocked(asset, route, reason: str, gain: float | None = None) -> Move:
     return Move(asset, route, None, gain, reason)
 
 
+def bought_assets(state) -> frozenset:
+    """Ids com compra na simulacao inteira (aporte, trocas e recompra), sem o caixa estacionado
+    (reason.kind 'caixa_sem_oportunidade'): so a oportunidade conta para o limite de ativos."""
+    return portfolio.memo(state, 'bought_assets', lambda: frozenset(
+        o.asset_id for o in state.ops
+        if o.side == 'buy' and o.reason.get('kind') != 'caixa_sem_oportunidade'))
+
+
+def _limit_block(state, asset, cfg: Config) -> str | None:
+    """Limite de ativos novos (cfg.max_new_assets, 0 = ilimitado): atingido o teto, so os ja comprados
+    (reforco) seguem liberados."""
+    n = cfg.max_new_assets
+    if n > 0:
+        bought = bought_assets(state)
+        if len(bought) >= n and asset.id not in bought:
+            return f'Limite de {n} ativos neste aporte'
+    return None
+
+
 def _first_buy(state, asset_id: int) -> bool:
     return asset_id not in portfolio.bought_ids(state)
 
@@ -131,6 +150,7 @@ def sell_block(state, asset, route_key: str, platform, cfg: Config) -> str | Non
 
 def _evaluate(state, asset, route, cfg: Config, base_score: int, divisor: int | None = None) -> Move:
     reason = _precheck(state, asset, route, cfg)
+    reason = reason or _limit_block(state, asset, cfg)  # depois de cotacao/regiao/cambio
     if reason:
         return _blocked(asset, route, reason)
     cash_reason = BLOCK_CASH if _first_buy(state, asset.id) else BLOCK_CASH_NEXT

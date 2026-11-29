@@ -288,6 +288,20 @@ class CliTests(unittest.TestCase):
             self.assertTrue(out.exists())
             self.assertFalse((Path(tmp) / 'simulations').exists())
 
+    def test_cli_max_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for value in ('0', '2'):
+                out = Path(tmp) / f'r{value}.json'
+                p = run_cli('--snapshot', str(FIXTURE), '--amount', '30000', '--max-assets', value,
+                            '--out', str(out), data_dir=tmp)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(json.loads(out.read_text(encoding='utf-8'))['inputs']['max_assets'], int(value))
+            for bad in ('-1', 'x', '1.5', '101'):
+                p = run_cli('--snapshot', str(FIXTURE), '--amount', '1000', '--max-assets', bad, data_dir=tmp)
+                self.assertEqual(p.returncode, 2, bad)
+                self.assertIn('Máximo de ativos inválido', p.stderr)
+                self.assertNotIn('Traceback', p.stderr)
+
     def test_cli_invalid_args_exit_2_in_portuguese(self):
         with tempfile.TemporaryDirectory() as tmp:
             proc = run_cli('--snapshot', str(FIXTURE), '--mode', 'resgate', '--amount', '0', data_dir=tmp)

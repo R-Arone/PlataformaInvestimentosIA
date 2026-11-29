@@ -34,6 +34,10 @@ const out = JSON.parse(require('fs').readFileSync(process.argv[3], 'utf8')).map(
 });
 process.stdout.write(JSON.stringify(out));
 """
+MAX_RUNNER = """
+const {maxAssetsField} = require(process.argv[2]);
+process.stdout.write(JSON.stringify([3, 0, 7].map(maxAssetsField)));
+"""
 
 
 def build(mode='aporte', amount=1_000_000, snapshot=None, **kw):
@@ -261,6 +265,30 @@ class RenderTests(unittest.TestCase):
         js = JS.read_text(encoding='utf-8')
         for key in ('id="rb-region-${k}"', 'region_US', 'region_GLOBAL', 'region_EM', 'localStorage',
                     'body.region_targets'):
+            self.assertIn(key, js)
+
+    def test_max_assets_select_default_three_and_unlimited(self):
+        with tempfile.TemporaryDirectory() as d:
+            runner = Path(d) / 'run.js'
+            runner.write_text(MAX_RUNNER, encoding='utf-8')
+            p = subprocess.run([NODE, str(runner), str(JS)], capture_output=True, text=True, encoding='utf-8',
+                               timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        default, unlimited, seven = json.loads(p.stdout)
+        self.assertIn('Máx. de ativos', default)
+        self.assertIn('id="rb-max-assets"', default)
+        self.assertIn('<option value="3" selected>3</option>', default)
+        self.assertIn('<option value="0">Ilimitado</option>', default)
+        for n in range(1, 11):
+            self.assertIn(f'<option value="{n}"', default)
+        self.assertNotIn('<option value="11"', default)
+        self.assertEqual(default.count(' selected'), 1)
+        self.assertIn('<option value="0" selected>Ilimitado</option>', unlimited)
+        self.assertIn('<option value="7" selected>7</option>', seven)
+
+    def test_panel_sends_and_remembers_max_assets(self):
+        js = JS.read_text(encoding='utf-8')
+        for key in ('rb-max-assets', 'body.max_assets', "'rb-max-assets'", 'rememberMax', 'savedMax'):
             self.assertIn(key, js)
 
     def test_panel_exports_snapshot_and_accepts_personal_profiles(self):

@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from decimal import Decimal
 
 from aporte_brasil.portfolio.rebalance import config, objective, portfolio, search
@@ -136,6 +137,78 @@ class GreedyTests(unittest.TestCase):
         self.assertEqual(sum(len(a.routes) for a in fx.snapshot().assets), len(moves))
         for op, why in moves:
             self.assertTrue((op is None) != (why is None))
+
+
+NATIONAL_ONLY = {'rf': 0.0, 'national': 100.0, 'international': 0.0, 'fii': 0.0, 'crypto': 0.0, 'other': 0.0}
+
+
+def snap_many(extra=6):
+    """Carteira com `extra` acoes nacionais novas (emissores e setores distintos, sem posicao)."""
+    s = fx.snapshot(asset_limit_pct=15.0, class_targets=NATIONAL_ONLY)
+    base = next(a for a in s.assets if a.ticker == 'T0013')
+    clones = tuple(replace(base, id=100 + i, ticker=f'N{i:04d}', issuer=f'Emissor N{i}', sector=f'Setor N{i}',
+                           positions=(), routes=(replace(base.routes[0], price_cents=2000 + 100 * i),))
+                   for i in range(extra))
+    return fx.replace(s, assets=s.assets + clones)
+
+
+class MaxAssetsTests(unittest.TestCase):
+    """Task 4: limite de ativos comprados na simulacao (cfg.max_new_assets, 0 = ilimitado)."""
+
+    def test_default_limits_to_three_assets(self):
+        st, _ = search.greedy_buy(portfolio.initial(snap_many(), 3_000_000), CFG)
+        self.assertEqual(CFG.max_new_assets, 3)
+        self.assertLessEqual(len(search.bought_assets(st)), 3)
+
+    def test_zero_means_unlimited(self):
+        st, _ = search.greedy_buy(portfolio.initial(snap_many(), 3_000_000),
+                                  config.load(overrides={'max_new_assets': 0}))
+        self.assertGreater(len(search.bought_assets(st)), 3)
+
+    def test_limit_reason_in_ranking(self):
+        cfg = config.load(overrides={'max_new_assets': 1})
+        st = portfolio.initial(snap_many(), 1_000_000)
+        _, first = search.greedy_buy(st, cfg)
+        self.assertNotIn('Limite de 1 ativos neste aporte', {r['blocked'] for r in first})  # 1a iteracao
+        one = search.greedy_buy(st, cfg)[0]
+        op = one.ops[0]
+        after = search._moves(portfolio.buy(st, op.asset_id, op.route_key, op.platform, op.quantity, cfg), cfg)
+        reasons = {m.asset.id: m.blocked for m in after}
+        others = [r for aid, r in reasons.items() if aid != op.asset_id]
+        self.assertIn('Limite de 1 ativos neste aporte', others)
+        self.assertNotEqual(reasons[op.asset_id], 'Limite de 1 ativos neste aporte')  # reforco liberado
+        # ranking devolvido pelo greedy e o da 1a iteracao; o motivo aparece no estado seguinte
+        _, ranking = search.greedy_buy(portfolio.buy(st, op.asset_id, op.route_key, op.platform,
+                                                     op.quantity, cfg), cfg)
+        self.assertIn('Limite de 1 ativos neste aporte', {r['blocked'] for r in ranking})
+
+    def test_limit_after_quote_checks_and_before_cash(self):
+        cfg = config.load(overrides={'max_new_assets': 1})
+        s = fx.snapshot(usd_brl=None, stale=['T0023'])
+        st = portfolio.initial(s, 1_000_000)
+        first = search.greedy_buy(st, cfg)[0]
+        _, ranking = search.greedy_buy(first, cfg)
+        reasons = {(r['ticker'], r['route']): r['blocked'] for r in ranking}
+        self.assertIn('Cotação', reasons[('T0023', 'b3')])  # cotacao antes do limite
+        self.assertIn('Câmbio', reasons[('EXT01', 'direct')])
+
+    def test_topup_counts_and_cash_parking_does_not(self):
+        cfg = config.load(overrides={'max_new_assets': 1})
+        st, _ = search.greedy_buy(portfolio.initial(fx.snapshot(), 1_000_000), cfg)
+        self.assertEqual(len(search.bought_assets(st)), 1)  # reforcos do mesmo ativo seguem liberados
+        self.assertGreater(len(st.ops), 1)
+        parked = search.fill_cash(st, cfg)
+        self.assertEqual(parked.ops[-1].reason['kind'], 'caixa_sem_oportunidade')
+        self.assertEqual(search.bought_assets(parked), search.bought_assets(st))
+        small = search.fill_cash(portfolio.initial(snap({'T0013', 'TESOURO-SELIC'}), 30_000), cfg)
+        self.assertEqual(search.bought_assets(small), frozenset())
+
+    def test_cash_asset_counts_when_bought_as_opportunity(self):
+        cfg = config.load(overrides={'max_new_assets': 1})
+        s = snap({'T0013', 'TESOURO-SELIC'}, class_targets={'rf': 100.0, 'national': 0.0, 'international': 0.0,
+                                                           'fii': 0.0, 'crypto': 0.0, 'other': 0.0})
+        st, _ = search.greedy_buy(portfolio.initial(s, 1_000_000), cfg)
+        self.assertLessEqual(len(search.bought_assets(st)), 1)
 
 
 if __name__ == '__main__':

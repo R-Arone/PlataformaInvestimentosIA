@@ -233,7 +233,8 @@ class ModeTests(unittest.TestCase):
 
     def test_aporte_with_and_without_reallocation(self):
         s = overvalued()
-        cfg = config.load(overrides={'horizon_years': 10})
+        # max_new_assets=4: o aporte ocupa 3 ativos e a troca precisa de um destino novo (limite padrao 3)
+        cfg = config.load(overrides={'horizon_years': 10, 'max_new_assets': 4})
         plain = search.run(s, cfg, 'aporte', amount_cents=500_000)
         self.assertFalse(sells(plain))
         self.assertTrue(plain['ranking'])
@@ -254,6 +255,32 @@ class ModeTests(unittest.TestCase):
         for kw, msg in cases:
             with self.subTest(kw=kw), self.assertRaisesRegex(ValueError, msg):
                 search.run(s, CFG, **kw)
+
+
+class MaxAssetsSwapTests(unittest.TestCase):
+    def test_swaps_respect_total_limit(self):
+        """O limite vale para o total da simulacao: compras do aporte + das trocas (sem o caixa estacionado)."""
+        s = overvalued()
+        for n in (1, 2, 3):
+            cfg = config.load(overrides={'horizon_years': 10, 'max_new_assets': n})
+            r = search.run(s, cfg, 'aporte', amount_cents=500_000, allow_reallocation=True)
+            self.assertLessEqual(len(search.bought_assets(r['state'])), n, n)
+            re_ = search.run(s, cfg, 'realocacao')
+            self.assertLessEqual(len(search.bought_assets(re_['state'])), n, n)
+
+    def test_swap_needs_new_asset_but_limit_is_reached(self):
+        s = overvalued()
+        base = {'horizon_years': 10}
+        free = search.run(s, config.load(overrides={**base, 'max_new_assets': 0}), 'realocacao')
+        capped = search.run(s, config.load(overrides={**base, 'max_new_assets': 1}), 'realocacao')
+        self.assertGreater(len(search.bought_assets(free['state'])), 1)
+        self.assertLessEqual(len(search.bought_assets(capped['state'])), 1)
+
+    def test_directed_sale_rebuy_respects_limit(self):
+        cfg = config.load(overrides={'max_new_assets': 1})
+        r = search.run(fx.snapshot(), cfg, 'venda_dirigida', asset_id=fx.T0013, quantity=Decimal(50))
+        self.assertTrue(sells(r, fx.T0013))
+        self.assertLessEqual(len(search.bought_assets(r['state'])), 1)
 
 
 if __name__ == '__main__':

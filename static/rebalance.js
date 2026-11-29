@@ -240,6 +240,13 @@
     return `<div class="rb-cards"><div class="rb-card"><span>Modo</span><b>${esc(MODE_LABEL[r.mode] || r.mode)}</b><small>perfil ${esc(r.profile)}</small></div><div class="rb-card"><span>Retorno esperado</span><b>${esc(pct(b.expected_return_pct, 2))} → ${esc(pct(a.expected_return_pct, 2))}</b><small>ao ano, antes → depois</small></div><div class="rb-card"><span>Patrimônio</span><b>${esc(brl(b.total))} → ${esc(brl(a.total))}</b><small>${r.mode === 'resgate' ? 'inclui o caixa levantado' : 'inclui o caixa'}</small></div><div class="rb-card"><span>IR e custos</span><b>${esc(brl(num(r.taxes && r.taxes.total) + objs(r.operations).reduce((s, o) => s + num(o.cost), 0)))}</b><small>estimativa</small></div></div>`;
   }
 
+  // Campo "Máx. de ativos" (Task 4): 1 a 10 e Ilimitado (0); padrao 3.
+  function maxAssetsField(cur) {
+    const list = [...Array(10)].map((_, i) => [String(i + 1), String(i + 1)]).concat([['0', 'Ilimitado']]);
+    const opts = list.map(([v, t]) => `<option value="${esc(v)}"${v === String(cur) ? ' selected' : ''}>${esc(t)}</option>`).join('');
+    return `<div class="field"><label for="rb-max-assets">Máx. de ativos</label><select id="rb-max-assets" name="max_assets">${opts}</select><small class="form-hint">Quantos ativos diferentes a simulação pode comprar (reforçar um já comprado não conta).</small></div>`;
+  }
+
   // Metas regionais do formulario (R37): as tres preenchidas, ou todas vazias (sem metas -> null).
   function regionTargets(values) {
     const v = values || {}, keys = Object.keys(REGION_LABEL), raw = keys.map(k => String(v[k] ?? '').trim());
@@ -283,6 +290,10 @@
     const saved = () => { try { const v = JSON.parse(w.localStorage.getItem(STORE) || 'null'); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
     const remember = t => { try { if (t) w.localStorage.setItem(STORE, JSON.stringify(t)); else w.localStorage.removeItem(STORE); } catch (e) { /* sem armazenamento local */ } };
 
+    const MAX_STORE = 'rb-max-assets', MAX_DEFAULT = 3;
+    const savedMax = () => { try { const n = Number(w.localStorage.getItem(MAX_STORE)); return Number.isInteger(n) && n >= 0 && n <= 10 && w.localStorage.getItem(MAX_STORE) !== null ? n : MAX_DEFAULT; } catch (e) { return MAX_DEFAULT; } };
+    const rememberMax = n => { try { w.localStorage.setItem(MAX_STORE, String(n)); } catch (e) { /* sem armazenamento local */ } };
+
     function panel() {
       const assets = (typeof S !== 'undefined' && S && S.assets ? S.assets : []).map(a => [String(a.id), a.ticker]);
       const rt = saved(), region = k => `<div class="field"><label for="rb-region-${k}">Meta ${esc(REGION_LABEL[k])} (% do internacional)</label><input id="rb-region-${k}" name="region_${k}" type="number" step="0.1" min="0" max="100" inputmode="decimal" value="${esc(typeof rt[k] === 'number' ? rt[k] : '')}"></div>`;
@@ -296,6 +307,7 @@
 <div class="field"><label for="rb-qty">Quantidade (venda dirigida)</label><input id="rb-qty" name="quantity" type="number" step="any" min="0" inputmode="decimal"></div>
 <div class="field"><label class="check"><input type="checkbox" name="keep_cash">Manter o caixa da venda</label><label class="check"><input type="checkbox" name="allow_reallocation">Permitir realocação (vender para comprar)</label></div>
 ${Object.keys(REGION_LABEL).map(region).join('')}
+${maxAssetsField(savedMax())}
 </div><p class="form-hint">Metas regionais: as três somando 100%, lembradas neste navegador. Vazias, a região não pesa no objetivo.</p><div class="form-error" role="alert" id="rb-error"${error ? ' style="display:block"' : ''}>${esc(error)}</div>
 <div class="actions"><button class="button" type="submit">Simular</button><button class="button secondary" type="button" id="rb-import">Importar JSON</button><button class="button secondary" type="button" id="rb-export" title="Baixa a carteira em JSON para usar com tools/rebalance_sim.py">Exportar snapshot</button><input type="file" id="rb-file" accept="application/json,.json" hidden></div></form>
 <div id="rb-result" aria-live="polite">${report ? rebalanceHTML(report) : ''}</div></details>`;
@@ -312,6 +324,8 @@ ${Object.keys(REGION_LABEL).map(region).join('')}
       const targets = regionTargets({ US: d.region_US, GLOBAL: d.region_GLOBAL, EM: d.region_EM });
       remember(targets);
       if (targets) body.region_targets = targets;
+      const max = Number(d.max_assets);
+      if (Number.isInteger(max) && max >= 0 && max <= 10) { body.max_assets = max; rememberMax(max); }
       return body;
     }
 
@@ -354,6 +368,6 @@ ${Object.keys(REGION_LABEL).map(region).join('')}
     });
   }
 
-  if (typeof module !== 'undefined' && module.exports) module.exports = { rebalanceHTML, regionTargets };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { rebalanceHTML, regionTargets, maxAssetsField };
   if (typeof window !== 'undefined' && typeof document !== 'undefined') wire();
 })();

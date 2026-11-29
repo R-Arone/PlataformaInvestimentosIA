@@ -19,7 +19,7 @@ from .model import Asset, Position, Route, Snapshot
 
 KEYS = {'mode', 'amount', 'asset_id', 'quantity', 'keep_cash', 'allow_reallocation', 'profile', 'overrides',
         'region_targets', 'rf_reference_real', 'default_platform', 'month_sales_br', 'month_gains_br',
-        'carry_losses', 'foreign_year_net'}
+        'carry_losses', 'foreign_year_net', 'max_assets'}
 PLATFORMS = ('inter', 'xp')
 CARRY_KEYS = ('br_common', 'fii', 'foreign')
 # R30: toda taxa de RF do snapshot e real liquida de IR (Fisher). O padrao de 6,0% (o mesmo das
@@ -110,12 +110,15 @@ def _inputs(app, data) -> dict:
     carry = data.get('carry_losses', {})
     if not isinstance(carry, dict) or set(carry) - set(CARRY_KEYS):
         raise ValueError('Prejuízos a compensar inválidos: use br_common, fii ou foreign.')
+    max_assets = data.get('max_assets')
+    if max_assets is not None and (type(max_assets) is not int or not 0 <= max_assets <= 100):
+        raise ValueError('Máximo de ativos inválido: use um número inteiro de 0 a 100 (0 = ilimitado).')
     modes._validate(mode, amount_cents, asset_id, quantity)
     sales, gains = _money(app, data, 'month_sales_br', 'Vendas do mês'), \
         _money(app, data, 'month_gains_br', 'Ganho do mês', low=-1e12)
     foreign = _money(app, data, 'foreign_year_net', 'Resultado anual no exterior', low=-1e12, default=0)
     return dict(mode=mode, amount_cents=amount_cents, asset_id=asset_id, quantity=quantity, profile=profile,
-                profiles=personal, overrides=overrides, region_targets=_region_targets(data.get('region_targets')),
+                profiles=personal, overrides=overrides, max_assets=max_assets, region_targets=_region_targets(data.get('region_targets')),
                 rf_reference_real=None if rf is None else float(rf), default_platform=platform,
                 month_sales_br_cents=None if sales is None else _cents(sales),
                 month_gains_br_cents=None if gains is None else _cents(gains),
@@ -126,7 +129,10 @@ def _inputs(app, data) -> dict:
 def _config(inp) -> config.Config:
     """Config do perfil com as sobrescritas do pedido. Sem metas regionais o RegionDeviation já
     vale 0 (R37), então nada muda aqui."""
-    return config.load(inp['profile'], inp['overrides'], inp['profiles'])
+    overrides = dict(inp['overrides'])
+    if inp['max_assets'] is not None:
+        overrides['max_new_assets'] = inp['max_assets']
+    return config.load(inp['profile'], overrides, inp['profiles'])
 
 
 # ---- leitura do estado ------------------------------------------------------------
@@ -572,4 +578,5 @@ def run(app, data) -> dict:
                         allow_reallocation=inp['allow_reallocation'])
     result = {**result, 'warnings': [*warnings, *result.get('warnings', [])]}
     inputs = {k: inp[k] for k in ('amount_cents', 'asset_id', 'quantity', 'keep_cash', 'allow_reallocation')}
+    inputs['max_assets'] = cfg.max_new_assets
     return report.build(snapshot, cfg, result, inp['mode'], inp['profile'], inputs)

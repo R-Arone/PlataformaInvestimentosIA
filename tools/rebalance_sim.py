@@ -42,6 +42,7 @@ def _parser():
     p.add_argument('--quantity', help='quantidade a vender (venda dirigida)')
     p.add_argument('--keep-cash', action='store_true', help='não recomprar após a venda dirigida')
     p.add_argument('--allow-reallocation', action='store_true', help='permite trocas no aporte')
+    p.add_argument('--max-assets', help='máximo de ativos comprados na simulação (padrão do perfil: 3; 0 = ilimitado)')
     p.add_argument('--out', help='arquivo de saída (padrão: pasta de dados privada)')
     return p
 
@@ -64,7 +65,17 @@ def _run(args):
             snapshot = model.snapshot_from_json(json.load(f))
     except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as exc:
         raise ValueError(f'Não foi possível ler o snapshot: {exc}.') from None
-    cfg = config.load(args.profile, profiles=config.read_profiles(config.profiles_path()))
+    overrides = {}
+    if args.max_assets is not None:
+        try:
+            limit = int(args.max_assets)
+        except ValueError:
+            limit = -1
+        if not 0 <= limit <= 100:
+            raise ValueError(f'Máximo de ativos inválido: {args.max_assets}. Use um inteiro de 0 a 100 '
+                             '(0 = ilimitado).')
+        overrides['max_new_assets'] = limit
+    cfg = config.load(args.profile, overrides, profiles=config.read_profiles(config.profiles_path()))
     amount = int((_number(args.amount, 'Valor') * 100).quantize(Decimal(1)))
     try:
         asset_id = None if args.asset_id is None else int(args.asset_id)
@@ -75,7 +86,8 @@ def _run(args):
                         quantity=quantity, keep_cash=args.keep_cash,
                         allow_reallocation=args.allow_reallocation)
     inputs = {'amount_cents': amount, 'asset_id': asset_id, 'quantity': quantity,
-              'keep_cash': args.keep_cash, 'allow_reallocation': args.allow_reallocation}
+              'keep_cash': args.keep_cash, 'allow_reallocation': args.allow_reallocation,
+              'max_assets': cfg.max_new_assets}
     return report.build(snapshot, cfg, result, args.mode, args.profile, inputs)
 
 

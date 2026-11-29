@@ -431,6 +431,20 @@ class OptionsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'inválid'):
             options(local_app(), [])
 
+    def test_max_assets_validation_and_report_inputs(self):
+        for bad in (-1, 1.5, True, '3', 101):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'Máximo de ativos'):
+                options(local_app(), {'amount': 1000, 'max_assets': bad})
+        for ok in (0, 2):
+            cfg, _ = options(local_app(), {'amount': 1000, 'max_assets': ok})
+            self.assertEqual(cfg.max_new_assets, ok)
+        cfg, _ = options(local_app(), {'amount': 1000})
+        self.assertEqual(cfg.max_new_assets, 3)  # padrao do perfil
+        for ok in (0, 2):
+            rep = adapter.run(local_app(), {'amount': 1000, 'max_assets': ok})
+            self.assertEqual(rep['inputs']['max_assets'], ok)
+        self.assertEqual(adapter.run(local_app(), {'amount': 1000})['inputs']['max_assets'], 3)
+
     def test_unknown_asset_and_missing_targets(self):
         with self.assertRaisesRegex(ValueError, 'Ativo'):
             adapter.run(local_app(), {'mode': 'venda_dirigida', 'asset_id': 999, 'quantity': 1})
