@@ -336,7 +336,7 @@ def _diversification_lines(d, rep: dict | None = None) -> list:
     if mode == 'aporte' or (mode == 'venda_dirigida' and not inputs.get('keep_cash')):
         lines.append(f"Ativos usados: {d['assets_bought']} de {_of_limit(d['max_assets'])}")
     if mode == 'realocacao' or (mode == 'aporte' and inputs.get('allow_reallocation')):
-        lines.append(f"Ativos novos nas trocas: {d.get('swap_assets_bought', 0)} de "
+        lines.append(f"Ativos comprados nas trocas: {d.get('swap_assets_bought', 0)} de "
                      f"{_of_limit(d.get('swap_max_assets', 0))}")
     if d['top_pairs']:
         lines.append('Pares mais correlacionados: ' + ', '.join(

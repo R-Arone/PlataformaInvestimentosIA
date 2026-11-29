@@ -162,13 +162,13 @@ class ReportTests(unittest.TestCase):
     def test_summary_text_limit_lines_follow_mode(self):
         txt = report.summary_text(build_from_fixture(mode='aporte', amount=1_000_000))
         self.assertIn('Ativos usados:', txt)
-        self.assertNotIn('Ativos novos nas trocas', txt)
+        self.assertNotIn('Ativos comprados nas trocas', txt)
         txt = report.summary_text(build_from_fixture(mode='aporte', amount=1_000_000, allow_reallocation=True))
-        self.assertIn('Ativos novos nas trocas:', txt)
+        self.assertIn('Ativos comprados nas trocas:', txt)
         self.assertIn('dos pares com dado', txt)
         txt = report.summary_text(build_from_fixture('realocacao', 0, snapshot=overvalued()))
         self.assertNotIn('Ativos usados:', txt)
-        self.assertIn('Ativos novos nas trocas:', txt)
+        self.assertIn('Ativos comprados nas trocas:', txt)
 
     def test_ranking_deltas_equal_term_changes_of_the_step(self):
         snap = fx.snapshot()

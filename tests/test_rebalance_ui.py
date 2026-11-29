@@ -41,7 +41,12 @@ process.stdout.write(JSON.stringify(vals.map(v => [parseMax(v), maxAssetsField(v
 """
 MAX_RUNNER = """
 const {maxAssetsField} = require(process.argv[2]);
-process.stdout.write(JSON.stringify([3, 0, 7].map(maxAssetsField)));
+process.stdout.write(JSON.stringify([null, 3, 0, 7].map(maxAssetsField)));
+"""
+BODY_RUNNER = """
+const {requestBody} = require(process.argv[2]);
+const cases = JSON.parse(require('fs').readFileSync(process.argv[3], 'utf8'));
+process.stdout.write(JSON.stringify(cases.map(d => requestBody(d, false, true))));
 """
 
 
@@ -200,7 +205,7 @@ class RenderTests(unittest.TestCase):
         self.assertIn('se encadeiam', html)
         self.assertIn('% dos pares com dado', html)
         self.assertIn('Ativos usados', html)
-        self.assertNotIn('Ativos novos nas trocas', html)
+        self.assertNotIn('Ativos comprados nas trocas', html)
         ranking = html[html.index('id="rb-chart-ranking"'):]
         ranking = ranking[:ranking.index('</svg>')]
         self.assertIn('>Setor</text>', ranking)
@@ -259,7 +264,7 @@ class RenderTests(unittest.TestCase):
     def test_swap_limit_line_in_reallocation(self):
         rep = build('realocacao', 0, snapshot=overvalued())
         html = self.render(rep)
-        self.assertIn('Ativos novos nas trocas', html)
+        self.assertIn('Ativos comprados nas trocas', html)
         self.assertNotIn('Ativos usados', html)
 
     def test_diversification_missing_or_malformed_never_throws(self):
@@ -296,6 +301,10 @@ class RenderTests(unittest.TestCase):
             self.assertIn(f'<th>{col}</th>', html.replace('&#36;', '$'))
         self.assertNotIn('Ganho líquido esperado', html)
         self.assertIn('ajuste de metas', html)  # na lista de trocas
+        # D10: a nota explica que o ajuste de metas inclui os termos de diversificacao
+        self.assertIn('metas de classe e região e diversificação por setor e correlação', html)
+        self.assertIn('Ativos comprados nas trocas', html)
+        self.assertIn('inclusive os que você já tinha', html)
 
     def test_regions_without_targets_hide_target_and_band(self):
         rep = build(snapshot=fx.snapshot(region_targets={}))
@@ -375,16 +384,20 @@ class RenderTests(unittest.TestCase):
             p = subprocess.run([NODE, str(runner), str(JS)], capture_output=True, text=True, encoding='utf-8',
                                timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
-        default, unlimited, seven = json.loads(p.stdout)
+        default, three, unlimited, seven = json.loads(p.stdout)
         self.assertIn('Máx. de ativos', default)
         self.assertIn('reforçar um ativo já comprado nesta simulação não conta', default)
         self.assertIn('id="rb-max-assets"', default)
-        self.assertIn('<option value="3" selected>3</option>', default)
+        # D10: sem escolha salva o campo fica em "Do perfil" (o perfil decide; 3 no padrao)
+        self.assertIn('<option value="" selected>Do perfil</option>', default)
+        self.assertIn('3 no padrão', default)
+        self.assertIn('<option value="3">3</option>', default)
         self.assertIn('<option value="0">Ilimitado</option>', default)
         for n in range(1, 11):
             self.assertIn(f'<option value="{n}"', default)
         self.assertNotIn('<option value="11"', default)
         self.assertEqual(default.count(' selected'), 1)
+        self.assertIn('<option value="3" selected>3</option>', three)
         self.assertIn('<option value="0" selected>Ilimitado</option>', unlimited)
         self.assertIn('<option value="7" selected>7</option>', seven)
 
@@ -401,8 +414,8 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         out = json.loads(p.stdout)
         for raw, (value, html) in zip(hostile, out):
-            self.assertEqual(value, 3, raw)
-            self.assertIn('<option value="3" selected>3</option>', html)
+            self.assertIsNone(value, raw)  # invalido = "Do perfil"
+            self.assertIn('<option value="" selected>Do perfil</option>', html)
             self.assertNotIn('<script', html)
             self.assertNotIn('<img', html)
         for (value, _html), want in zip(out[len(hostile):], good.values()):
@@ -410,8 +423,32 @@ class RenderTests(unittest.TestCase):
 
     def test_panel_sends_and_remembers_max_assets(self):
         js = JS.read_text(encoding='utf-8')
-        for key in ('rb-max-assets', 'body.max_assets', "'rb-max-assets'", 'rememberMax', 'savedMax'):
+        for key in ('rb-max-assets', 'body.max_assets', "'rb-max-assets'", 'rememberMax', 'savedMax',
+                    'requestBody(d,'):
             self.assertIn(key, js)
+
+    def test_panel_sends_max_assets_only_when_changed_from_profile(self):
+        """D10: "Do perfil" ('') nao manda max_assets (vale o perfil, ex.: um perfil seu com 5); um numero
+        escolhido manda, inclusive 0 (ilimitado); lixo conta como "Do perfil"."""
+        base = {'mode': 'aporte', 'profile': 'meu', 'amount': '1000', 'asset_id': '', 'quantity': '',
+                'region_US': '', 'region_GLOBAL': '', 'region_EM': ''}
+        cases = [{**base, 'max_assets': ''}, {**base, 'max_assets': '5'}, {**base, 'max_assets': '0'},
+                 {**base, 'max_assets': '3"><x'}, dict(base)]
+        with tempfile.TemporaryDirectory() as d:
+            runner, data = Path(d) / 'run.js', Path(d) / 'cases.json'
+            runner.write_text(BODY_RUNNER, encoding='utf-8')
+            data.write_text(json.dumps(cases), encoding='utf-8')
+            p = subprocess.run([NODE, str(runner), str(JS), str(data)], capture_output=True, text=True,
+                               encoding='utf-8', timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        profile, five, unlimited, junk, missing = json.loads(p.stdout)
+        self.assertNotIn('max_assets', profile)
+        self.assertEqual(profile, {'mode': 'aporte', 'profile': 'meu', 'keep_cash': False,
+                                   'allow_reallocation': True, 'amount': 1000})
+        self.assertEqual(five['max_assets'], 5)
+        self.assertEqual(unlimited['max_assets'], 0)
+        self.assertNotIn('max_assets', junk)
+        self.assertNotIn('max_assets', missing)
 
     def test_panel_exports_snapshot_and_accepts_personal_profiles(self):
         """M11: botão de exportar o snapshot (endpoint próprio) e perfil livre com sugestões."""

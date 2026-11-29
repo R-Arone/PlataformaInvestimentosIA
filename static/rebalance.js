@@ -217,7 +217,7 @@
       const pair = arr(o.swap).length ? '<small>troca: inclui a venda</small>' : '';
       return `<tr><td><span class="tag ${o.side === 'buy' ? 'good' : 'warn'}">${esc(SIDE[o.side] || o.side)}</span></td><td><b>${esc(o.ticker)}</b>${why}</td><td>${esc(routeLabel(o.route, o.platform))}<small>${esc(qty(o.quantity))} un.</small></td><td>${esc(brl(o.gross))}</td><td>${esc(brl(num(o.cost) + num(o.tax)))}<small>IR ${esc(brl(o.tax))}</small></td><td>${esc(brl(ret))}</td><td>${esc(brl(adj))}</td><td>${esc(brl(o.gain_net))}</td><td>${esc(years(o.breakeven_h))}${pair}</td></tr>`;
     }).join('');
-    return `<div class="table-wrap"><table class="rb-table"><thead><tr><th>Lado</th><th>Ativo</th><th>Rota e quantidade</th><th>Valor</th><th>Custo + IR</th><th>Retorno esperado (R$ em H)</th><th>Ajuste de metas</th><th>Melhora no objetivo</th><th>Retorno do custo</th></tr></thead><tbody>${rows}</tbody></table></div><p class="form-hint">Melhora no objetivo = retorno esperado no horizonte + ajuste de metas (aproximação das metas de classe e região, em reais equivalentes) − custos − IR. Não é dinheiro a receber.</p>`;
+    return `<div class="table-wrap"><table class="rb-table"><thead><tr><th>Lado</th><th>Ativo</th><th>Rota e quantidade</th><th>Valor</th><th>Custo + IR</th><th>Retorno esperado (R$ em H)</th><th>Ajuste de metas</th><th>Melhora no objetivo</th><th>Retorno do custo</th></tr></thead><tbody>${rows}</tbody></table></div><p class="form-hint">Melhora no objetivo = retorno esperado no horizonte + ajuste de metas (aproximação das metas de classe e região e diversificação por setor e correlação, em reais equivalentes) − custos − IR. Não é dinheiro a receber.</p>`;
   }
 
   function swapsBlock(r) {
@@ -251,7 +251,7 @@
     const capLine = r.mode === 'aporte' || (r.mode === 'venda_dirigida' && !inp.keep_cash)
       ? `<li>Ativos usados: <b>${esc(num(d.assets_bought))} de ${lim(d.max_assets)}</b> <small>(ativos diferentes comprados com o aporte)</small></li>` : '';
     const swapLine = r.mode === 'realocacao' || (r.mode === 'aporte' && inp.allow_reallocation)
-      ? `<li>Ativos novos nas trocas: <b>${esc(num(d.swap_assets_bought))} de ${lim(d.swap_max_assets)}</b></li>` : '';
+      ? `<li>Ativos comprados nas trocas: <b>${esc(num(d.swap_assets_bought))} de ${lim(d.swap_max_assets)}</b> <small>(ativos diferentes comprados nas trocas, inclusive os que você já tinha)</small></li>` : '';
     const items = [
       `<li>Correlação média entre os ativos: <b>${esc(rho(c.before))} → ${esc(rho(c.after))}</b> <small>(0 = independentes, 1 = andam juntos; quanto menor, mais diversificado${known}; pares sem dado usam a média da classe ou o valor padrão)</small></li>`,
       `<li>Concentração por setor (HHI): <b>${esc(hhi(h.before))} → ${esc(hhi(h.after))}</b> <small>(1 = tudo num setor só)</small></li>`,
@@ -283,15 +283,29 @@
     return `<div class="rb-cards"><div class="rb-card"><span>Modo</span><b>${esc(MODE_LABEL[r.mode] || r.mode)}</b><small>perfil ${esc(r.profile)}</small></div><div class="rb-card"><span>Retorno esperado</span><b>${esc(pct(b.expected_return_pct, 2))} → ${esc(pct(a.expected_return_pct, 2))}</b><small>ao ano, antes → depois</small></div><div class="rb-card"><span>Patrimônio</span><b>${esc(brl(b.total))} → ${esc(brl(a.total))}</b><small>${r.mode === 'resgate' ? 'inclui o caixa levantado' : 'inclui o caixa'}</small></div><div class="rb-card"><span>IR e custos</span><b>${esc(brl(num(r.taxes && r.taxes.total) + objs(r.operations).reduce((s, o) => s + num(o.cost), 0)))}</b><small>estimativa</small></div></div>`;
   }
 
-  // Campo "Máx. de ativos" (Task 4): 1 a 10 e Ilimitado (0); padrao 3.
-  const MAX_DEFAULT = 3;
-  // valor lembrado so se for um inteiro de 0 a 10 escrito por extenso; qualquer outra coisa volta ao padrao
-  const parseMax = raw => (typeof raw === 'string' || typeof raw === 'number') && /^(10|[0-9])$/.test(String(raw)) ? Number(raw) : MAX_DEFAULT;
+  // Campo "Máx. de ativos" (Task 4): "Do perfil" (nada enviado: vale o max_new_assets do perfil, 3 no
+  // padrao), 1 a 10 e Ilimitado (0). D10: o painel so manda max_assets quando voce escolhe um numero.
+  // valor lembrado so se for um inteiro de 0 a 10 escrito por extenso; qualquer outra coisa = do perfil (null)
+  const parseMax = raw => (typeof raw === 'string' || typeof raw === 'number') && /^(10|[0-9])$/.test(String(raw)) ? Number(raw) : null;
   function maxAssetsField(raw) {
-    const cur = parseMax(raw);
-    const list = [...Array(10)].map((_, i) => [String(i + 1), String(i + 1)]).concat([['0', 'Ilimitado']]);
-    const opts = list.map(([v, t]) => `<option value="${esc(v)}"${v === String(cur) ? ' selected' : ''}>${esc(t)}</option>`).join('');
-    return `<div class="field"><label for="rb-max-assets">Máx. de ativos</label><select id="rb-max-assets" name="max_assets">${opts}</select><small class="form-hint">Quantos ativos diferentes a simulação pode comprar (reforçar um ativo já comprado nesta simulação não conta).</small></div>`;
+    const cur = parseMax(raw), sel = cur === null ? '' : String(cur);
+    const list = [['', 'Do perfil']].concat([...Array(10)].map((_, i) => [String(i + 1), String(i + 1)]), [['0', 'Ilimitado']]);
+    const opts = list.map(([v, t]) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(t)}</option>`).join('');
+    return `<div class="field"><label for="rb-max-assets">Máx. de ativos</label><select id="rb-max-assets" name="max_assets">${opts}</select><small class="form-hint">Quantos ativos diferentes a simulação pode comprar (reforçar um ativo já comprado nesta simulação não conta). "Do perfil" usa o valor do perfil (3 no padrão).</small></div>`;
+  }
+
+  // Corpo do pedido a partir dos campos do formulario (puro, testado no node). max_assets so vai quando
+  // um numero foi escolhido (D10); "Do perfil" deixa valer o perfil, inclusive um perfil seu.
+  function requestBody(d, keepCash, allowReallocation) {
+    const body = { mode: d.mode, profile: String(d.profile || 'padrao').trim() || 'padrao', keep_cash: !!keepCash, allow_reallocation: !!allowReallocation };
+    if (d.amount !== undefined && d.amount !== '') body.amount = Number(d.amount);
+    if (d.asset_id) body.asset_id = Number(d.asset_id);
+    if (d.quantity !== undefined && d.quantity !== '') body.quantity = Number(d.quantity);
+    const targets = regionTargets({ US: d.region_US, GLOBAL: d.region_GLOBAL, EM: d.region_EM });
+    if (targets) body.region_targets = targets;
+    const max = parseMax(d.max_assets);
+    if (max !== null) body.max_assets = max;
+    return body;
   }
 
   // Metas regionais do formulario (R37): as tres preenchidas, ou todas vazias (sem metas -> null).
@@ -338,8 +352,8 @@
     const remember = t => { try { if (t) w.localStorage.setItem(STORE, JSON.stringify(t)); else w.localStorage.removeItem(STORE); } catch (e) { /* sem armazenamento local */ } };
 
     const MAX_STORE = 'rb-max-assets';
-    const savedMax = () => { try { return parseMax(w.localStorage.getItem(MAX_STORE)); } catch (e) { return MAX_DEFAULT; } };
-    const rememberMax = n => { try { w.localStorage.setItem(MAX_STORE, String(n)); } catch (e) { /* sem armazenamento local */ } };
+    const savedMax = () => { try { return parseMax(w.localStorage.getItem(MAX_STORE)); } catch (e) { return null; } };
+    const rememberMax = n => { try { if (n === null) w.localStorage.removeItem(MAX_STORE); else w.localStorage.setItem(MAX_STORE, String(n)); } catch (e) { /* sem armazenamento local */ } };
 
     function panel() {
       const assets = (typeof S !== 'undefined' && S && S.assets ? S.assets : []).map(a => [String(a.id), a.ticker]);
@@ -364,15 +378,10 @@ ${maxAssetsField(savedMax())}
     function fail(msg) { error = msg; const e = q('#rb-error'); if (e) { e.textContent = msg; e.style.display = 'block'; } }
 
     function request(f) {
-      const d = Object.fromEntries(new FormData(f)), body = { mode: d.mode, profile: String(d.profile || 'padrao').trim() || 'padrao', keep_cash: !!f.elements.keep_cash.checked, allow_reallocation: !!f.elements.allow_reallocation.checked };
-      if (d.amount !== '') body.amount = Number(d.amount);
-      if (d.asset_id) body.asset_id = Number(d.asset_id);
-      if (d.quantity !== '') body.quantity = Number(d.quantity);
-      const targets = regionTargets({ US: d.region_US, GLOBAL: d.region_GLOBAL, EM: d.region_EM });
-      remember(targets);
-      if (targets) body.region_targets = targets;
-      const max = Number(d.max_assets);
-      if (Number.isInteger(max) && max >= 0 && max <= 10) { body.max_assets = max; rememberMax(max); }
+      const d = Object.fromEntries(new FormData(f));
+      const body = requestBody(d, f.elements.keep_cash.checked, f.elements.allow_reallocation.checked);
+      remember(body.region_targets || null);
+      rememberMax(body.max_assets === undefined ? null : body.max_assets);
       return body;
     }
 
@@ -415,6 +424,6 @@ ${maxAssetsField(savedMax())}
     });
   }
 
-  if (typeof module !== 'undefined' && module.exports) module.exports = { rebalanceHTML, regionTargets, maxAssetsField, parseMax };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { rebalanceHTML, regionTargets, maxAssetsField, parseMax, requestBody };
   if (typeof window !== 'undefined' && typeof document !== 'undefined') wire();
 })();

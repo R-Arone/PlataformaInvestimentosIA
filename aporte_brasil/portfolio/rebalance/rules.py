@@ -171,10 +171,11 @@ def _fmt_pct(v: float) -> str:
     return f'{v:.1f}'.rstrip('0').rstrip('.').replace('.', ',')
 
 
-def cluster_reason(group: dict) -> str:
-    """'Regra: CorrelationCluster (grupo T1, T2: 34% > 25%)' (D4)."""
+def cluster_reason(group: dict, when: str = 'com esta compra') -> str:
+    """'Regra: CorrelationCluster (grupo T1, T2: 34% > 25% com esta compra)' (D4, D10): o peso e o do
+    grupo DEPOIS do passo (por isso difere do peso final do relatorio); `when` = 'com esta troca' nas trocas."""
     return (f"Regra: CorrelationCluster (grupo {', '.join(group['tickers'])}: "
-            f"{_fmt_pct(group['weight'])}% > {_fmt_pct(group['limit'])}%)")
+            f"{_fmt_pct(group['weight'])}% > {_fmt_pct(group['limit'])}% {when})")
 
 
 def block_reason(state, cfg: Config, violations: list, asset=None, gross: int = 0, after=None,
@@ -193,7 +194,8 @@ def block_reason(state, cfg: Config, violations: list, asset=None, gross: int = 
         groups = [g for g in CorrelationCluster.groups(after, cfg, denominator=denominator)
                   if now.get(of[g['ids'][0]], 0.0) > was.get(of[g['ids'][0]], 0.0) + EPS]  # os que pioraram
     over = [g for g in groups if g['weight'] > g['limit']]
-    return cluster_reason(max(over, key=lambda g: g['weight'])) if over else f'Regra: {name}'
+    when = 'com esta compra' if asset is not None else 'com esta troca'
+    return cluster_reason(max(over, key=lambda g: g['weight']), when) if over else f'Regra: {name}'
 
 
 class ClassBand:
