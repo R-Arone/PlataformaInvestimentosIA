@@ -13,12 +13,12 @@
 ## Global Constraints
 - Tudo do plano anterior (`docs/superpowers/plans/2026-11-28-rebalance-search.md`, Global Constraints) continua valendo: centavos `int`, sem dependências novas, sem rede, mensagens em português, tickers fictícios nos testes, `check_git_safety` limpo.
 - Novos padrões de `Config`: `lambda_sector=0.1`, `lambda_corr=0.15` (D3), `corr_default=0.3`, `corr_cluster_threshold=0.8`, `corr_cluster_limit_pct=25.0`, `corr_min_obs=60`, `corr_window_days=365`, `max_new_assets=3` (0 = ilimitado). `rule_modes` ganha `'CorrelationCluster': 'hard'`.
-- Pesos sobre o valor investido (R11); RF (`model.is_fixed_income`) fica fora dos dois termos e da regra de grupos; ETF amplo (produto ETF cujo setor não contém "setorial"/"temático") fica fora do termo de setor.
-- O teste de desempenho existente (30 ativos, aporte R$ 100 mil e realocação < 5 s) tem de continuar passando.
+- Pesos sobre o valor investido (R11); RF (`model.is_fixed_income`) fica fora dos dois termos e da regra de grupos; ETF amplo (produto ETF cujo setor não contém "setorial"/"temático") fica fora do termo de setor e dos grupos de correlação (D8).
+- O teste de desempenho existente (30 ativos, aporte R$ 100 mil e realocação < 5 s) tem de continuar passando; desde D10 a carteira grande tem correlações densas e grupos (um acima do teto).
 - Testes: `python -m unittest discover -s tests -p "test_rebalance_*.py" -v`.
 
 ## Review Focus
-1. **Ativo sem histórico** (seguido novo, ou menos de 60 observações em comum): usa `corr_default` com todos os outros não-RF e entra em `warnings`. Nunca 0, senão a busca passa a preferir o desconhecido. Teste no Task 2.
+1. **Ativo sem histórico** (seguido novo, ou menos de 60 observações em comum): usa `corr_default` com todos os outros não-RF e entra em `warnings` (D10: quando há 3+ pares conhecidos entre as classes dos dois ativos, usa a média deles; o ranking marca "ρ padrão"). Nunca 0, senão a busca passa a preferir o desconhecido. Teste no Task 2.
 2. **Grupo correlacionado já acima do teto antes da simulação**: a regra só reprova passos que aumentam o excesso (semântica "só piorar" das regras existentes). Teste no Task 3.
 3. **`max_new_assets` com reforço de posição já existente**: qualquer ativo que recebe compra na simulação conta, inclusive os que você já tem; o caixa estacionado por `fill_cash` não conta. Teste no Task 4.
 4. **Snapshot antigo sem `correlations`** (JSON exportado antes desta mudança): carrega com `{}` e todos os pares usam `corr_default`. Teste no Task 1.
@@ -85,7 +85,7 @@ def test_adapter_fills_correlations_without_network(self): ...  # LocalApp com h
 - Consumes: `correlation.rho`, `correlation.missing` (Task 1).
 - Produces:
   - `SectorConcentration` (name `'SectorConcentration'`): valor = −round(λ_sector × investido × Σ_setor (w_s/100)²), sobre ativos não-RF e não-ETF-amplo. O setor de ETF setorial é o texto do setor sem o sufixo " · setorial"/" · temático".
-  - `CorrelationPenalty` (name `'CorrelationPenalty'`): valor = −round(λ_corr × investido × Σ_{i<j} 2·(w_i/100)(w_j/100)·ρ_ij) sobre ativos não-RF (pesos por ativo, somando rotas).
+  - `CorrelationPenalty` (name `'CorrelationPenalty'`): valor = −round(λ_corr × investido × Σ_i Σ_j (w_i/100)(w_j/100)·ρ_ij) com ρ_ii = 1 (forma de variância, D9; antes só i≠j) sobre ativos não-RF (pesos por ativo, somando rotas).
   - Ambos com `after_buy(state, cfg, asset, key, gross, cost)` (atalho usado por `score_after_buy`).
   - `TERMS` passa a ser `(ExpectedReturn(), ClassDeviation(), RegionDeviation(), SectorConcentration(), CorrelationPenalty(), Costs(), Taxes(), SoftRules())`.
   - `objective.warnings(state)` inclui "Sem correlação para <tickers>: usado <corr_default>".
@@ -127,7 +127,7 @@ def test_perf_still_under_5s(self): ...                     # reaproveita o gera
 
 **Interfaces:**
 - Produces:
-  - `correlation.clusters(snapshot, cfg) -> list[frozenset[int]]`: componentes conexos do grafo de ativos não-RF com aresta quando ρ conhecido ≥ `corr_cluster_threshold` (o padrão `corr_default` não cria aresta); só grupos com ≥ 2 ativos; resultado cacheado por snapshot.
+  - `correlation.clusters(snapshot, cfg) -> list[frozenset[int]]`: componentes conexos do grafo de ativos não-RF com aresta quando ρ conhecido ≥ `corr_cluster_threshold` (o padrão `corr_default` e a média da classe não criam aresta; ETF amplo fica fora, D8); só grupos com ≥ 2 ativos; resultado cacheado por snapshot.
   - `rules.CorrelationCluster` (name `'CorrelationCluster'`): violação = Σ_grupo max(0, w_grupo − corr_cluster_limit_pct), com o mesmo `denominator` opcional (R22) e o mesmo `check_buy`/per-key (R17) das regras de emissor e setor.
   - `RULES` ganha `CorrelationCluster()`; motivo no ranking: "Regra: CorrelationCluster".
 
