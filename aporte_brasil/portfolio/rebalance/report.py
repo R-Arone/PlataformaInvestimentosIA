@@ -37,6 +37,7 @@ def _premises(snapshot, cfg: Config) -> dict:
             'sell_min_gain_cents': cfg.sell_min_gain_cents, 'min_hold_months': cfg.min_hold_months,
             'pessimistic_limit_pct': cfg.pessimistic_limit_pct,
             'lambda_sector': cfg.lambda_sector, 'lambda_corr': cfg.lambda_corr,
+            'corr_term': 'variância: soma de w_i w_j ρ_ij com ρ_ii = 1 (D9)',
             'corr_default': cfg.corr_default, 'corr_cluster_threshold': cfg.corr_cluster_threshold,
             'corr_cluster_limit_pct': cfg.corr_cluster_limit_pct, 'corr_min_obs': cfg.corr_min_obs,
             'corr_window_days': cfg.corr_window_days, 'max_new_assets': cfg.max_new_assets,

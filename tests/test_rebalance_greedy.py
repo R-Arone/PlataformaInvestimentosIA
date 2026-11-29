@@ -108,7 +108,9 @@ class GreedyTests(unittest.TestCase):
         self.assertEqual(ranking[0]['blocked'], search.BLOCK_CASH_NEXT)
 
     def test_single_remittance_fixed_fee(self):
-        cfg = config.load(overrides={'remittance_fixed_cents': {'inter': 5000, 'xp': 5000}})
+        # lambda_corr 0: teste da tarifa. Com um ativo so, a forma de variancia (D9) cobra lambda_corr por
+        # real comprado, e com a tarifa fixa de 10% sobre o 1o bilhete a compra deixaria de ter ganho.
+        cfg = config.load(overrides={'remittance_fixed_cents': {'inter': 5000, 'xp': 5000}, 'lambda_corr': 0.0})
         s = snap({'EXT01'}, class_targets=INTL_ONLY)
         s = fx.replace(s, assets=tuple(fx.replace(a, routes=tuple(r for r in a.routes if r.key == 'direct'))
                                        for a in s.assets))

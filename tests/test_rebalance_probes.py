@@ -167,5 +167,51 @@ class ClusterVersusClassTargetTests(unittest.TestCase):
         self.assertFalse(any('não pode ser atingida' in w for w in out['warnings']))
 
 
+def comparable_pair(rho_between=0.5):
+    """Probe A com o internacional sem cotacao recente (como no review, onde o grupo barrava toda a
+    classe) e dois candidatos nacionais novos iguais (NOVA3, NOVB3; setores novos, mesmo retorno,
+    mesmas correlacoes com a carteira; `rho_between` entre eles)."""
+    s = probe_snapshot(INSIDE)
+    assets = [replace(a, routes=tuple(replace(r, quote_age_days=10) for r in a.routes))
+              if a.asset_class == 'international' else a for a in s.assets]
+    base = next(a for a in assets if a.ticker == 'SAUD3')
+    new = (replace(base, id=30, ticker='NOVA3', issuer='Nova A', sector='Varejo', quality=65, discount=25),
+           replace(base, id=31, ticker='NOVB3', issuer='Nova B', sector='Saneamento', quality=65, discount=25))
+    corr = dict(s.correlations)
+    for x in BR + (7,) + US:
+        for n in (30, 31):
+            corr[correlation.pair_key(x, n)] = 0.65 if x == 6 else s.correlations[correlation.pair_key(x, 6)]
+    corr['30:31'] = rho_between
+    return replace(s, assets=tuple(assets) + new, correlations=corr)
+
+
+class SpreadTests(unittest.TestCase):
+    """D9: com a diagonal (rho_ii = 1) reforcar um nome custa mais que abrir um parecido, entao o
+    aporte nao empilha ~90% num so. Antes de D9 os dois casos abaixo punham 88-90% em NOVA3."""
+
+    def test_comparable_candidates_split_the_aporte(self):
+        for rho in (0.5, 0.65):
+            for amount in (500_000, 1_000_000):
+                out, _ = aporte(comparable_pair(rho), amount=amount)
+                buys = bought_by_asset(out['state'])
+                a, b = buys.get(30, 0), buys.get(31, 0)
+                self.assertGreater(min(a, b), 0, (rho, amount, buys))
+                self.assertLess(abs(a - b) / (a + b), 0.2, (rho, amount, buys))  # divisao perto de 50/50
+                self.assertLess(max(buys.values()) / sum(buys.values()), 0.6, (rho, amount, buys))
+
+    def test_unlimited_cap_gives_the_same_spread(self):
+        out, _ = aporte(comparable_pair(), config.load(overrides={'max_new_assets': 0}))
+        buys = bought_by_asset(out['state'])
+        self.assertGreater(min(buys.get(30, 0), buys.get(31, 0)), 0, buys)
+
+    def test_probe_a_no_longer_piles_into_one_name(self):
+        """Probe A completo (internacional dentro da banda): antes 88% em uma acao B3; agora o aporte
+        reparte entre o ETF global (falta de Global na meta regional) e uma acao B3."""
+        out, _ = aporte(probe_snapshot(INSIDE))
+        buys = bought_by_asset(out['state'])
+        self.assertGreaterEqual(len(buys), 2, buys)
+        self.assertLess(max(buys.values()) / sum(buys.values()), 0.8, buys)
+
+
 if __name__ == '__main__':
     unittest.main()

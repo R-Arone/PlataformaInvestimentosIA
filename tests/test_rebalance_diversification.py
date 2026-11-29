@@ -119,9 +119,9 @@ class CorrelationTermTests(unittest.TestCase):
         a = asset(s, 'NEW01')
         after, _g, _c = bought(st, a, '10')
         held = [(x, v) for x, *_r, v in portfolio.iter_values(after) if not x.is_cash]
-        cross = sum(2 * v1 * v2 * correlation.rho(s, x1, x2, CFG)  # definicao direta, par a par
-                    for i, (x1, v1) in enumerate(held) for x2, v2 in held[i + 1:])
-        self.assertEqual(CORR.value(after, CFG), -round(CFG.lambda_corr * cross / portfolio.invested(after)))
+        quad = sum(v1 * v2 * correlation.rho(s, x1, x2, CFG)  # definicao direta: todos os pares, rho_ii = 1 (D9)
+                   for x1, v1 in held for x2, v2 in held)
+        self.assertEqual(CORR.value(after, CFG), -round(CFG.lambda_corr * quad / portfolio.invested(after)))
         self.assertIn(NEW01, objective._asset_values(after))
 
     def test_default_in_warning_follows_config(self):
@@ -141,7 +141,8 @@ class CorrelationTermTests(unittest.TestCase):
             self.assertIsNone(objective.mean_correlation(st, CFG))
             self.assertEqual(objective.sector_hhi(st), 0.0)
             self.assertIsInstance(objective.score(st, CFG)['total'], int)
-        self.assertEqual(CORR.value(one, CFG), 0)  # um ativo so: sem pares
+        # um ativo so: sem pares, so a diagonal (D9): -lambda x V^2 / investido (T0013 300000, Selic 450000)
+        self.assertEqual(CORR.value(one, CFG), -round(CFG.lambda_corr * 300_000 ** 2 / 750_000))
         self.assertIsNone(objective.mean_correlation(one, CFG))
         self.assertLess(SECTOR.value(one, CFG), 0)
         # comprar em carteira vazia / so RF nao levanta excecao e bate com o estado montado
@@ -164,11 +165,12 @@ class CorrelationTermTests(unittest.TestCase):
         sq = 300_000 ** 2 + 75_000 ** 2 + 200_000 ** 2
         self.assertAlmostEqual(objective.sector_hhi(st), sq / 1_025_000 ** 2, places=12)
         self.assertAlmostEqual(objective.sector_hhi(st), 0.12909, places=5)
-        # CorrelationPenalty = -round(0.15 x 1.025e6 x sum_{i<j} 2 w_i w_j rho_ij)
+        # CorrelationPenalty = -round(0.15 x 1.025e6 x sum_i sum_j w_i w_j rho_ij), rho_ii = 1 (D9)
         w = {k: v / 1_025_000 for k, v in (('a', 300_000), ('b', 75_000), ('c', 200_000))}
         sum_pairs = 2 * (w['a'] * w['b'] * 0.5 + w['a'] * w['c'] * 0.2 + w['b'] * w['c'] * 0.3)
-        self.assertEqual(CORR.value(st, CFG), -round(CFG.lambda_corr * 1_025_000 * sum_pairs))
-        self.assertEqual(CORR.value(st, CFG), -8122)
+        diagonal = sum(x * x for x in w.values())
+        self.assertEqual(CORR.value(st, CFG), -round(CFG.lambda_corr * 1_025_000 * (diagonal + sum_pairs)))
+        self.assertEqual(CORR.value(st, CFG), -27970)  # 8122 dos pares + 19848 da diagonal
         # SectorConcentration = -round(0.1 x 1.025e6 x sum (w_s)^2)
         self.assertEqual(SECTOR.value(st, CFG), -round(CFG.lambda_sector * 1_025_000 * sum(x * x for x in w.values())))
         self.assertEqual(SECTOR.value(st, CFG), -13232)
@@ -195,7 +197,7 @@ class CorrelationTermTests(unittest.TestCase):
             fresh.__dict__.pop('_values', None)
             self.assertEqual(objective._asset_values(st), objective._asset_values(fresh))
             self.assertEqual(objective._sector_values(st), objective._sector_values(fresh))
-            self.assertAlmostEqual(CORR._cross(st, CFG), CORR._cross(fresh, CFG), delta=1e-3)
+            self.assertAlmostEqual(CORR._quad(st, CFG), CORR._quad(fresh, CFG), delta=1e-3)
             for term in (SECTOR, CORR):
                 self.assertEqual(term.value(st, CFG), term.value(fresh, CFG))
             objective.score(st, CFG)
@@ -206,6 +208,10 @@ class CorrelationTermTests(unittest.TestCase):
         self.assertTrue(any(o.side == 'buy' and not asset(fx.snapshot(), 'TESOURO-SELIC').id == o.asset_id
                             and portfolio.asset_of(out['state'], o.asset_id).asset_class != 'rf'
                             for o in out['state'].ops))
+        # D9: com a forma de variancia o aporte se espalha por 2+ ativos de renda variavel
+        equities = {o.asset_id for o in out['state'].ops
+                    if o.side == 'buy' and portfolio.asset_of(out['state'], o.asset_id).asset_class != 'rf'}
+        self.assertGreaterEqual(len(equities), 2)
 
     def test_default_scale_single_asset_international_buys_ext01(self):
         """D3: so EXT01, meta 100% internacional, R$ 4.000: compra EXT01 com lambdas padrao."""
@@ -214,6 +220,65 @@ class CorrelationTermTests(unittest.TestCase):
         st = portfolio.initial(s, 400_000)
         final, _ = search.greedy_buy(st, config.load())
         self.assertTrue(any(o.side == 'buy' and o.asset_id == fx.EXT01 for o in final.ops))
+
+
+class VarianceFormTests(unittest.TestCase):
+    """D9: CorrelationPenalty = -lambda x investido x soma_i soma_j w_i w_j rho_ij com rho_ii = 1."""
+
+    def test_top_up_costs_more_than_a_comparable_new_name(self):
+        # NEW01 e um clone de T0023 sem posicao, com a mesma correlacao com T0013 que T0023 tem
+        s = snap_two_sectors(correlations={'1:2': 0.6, '1:20': 0.6, '2:20': 0.6})
+        st = portfolio.initial(s, 200_000)
+        top_up = CORR.after_buy(st, CFG, asset(s, 'T0023'), None, 50_000, 0)
+        new = CORR.after_buy(st, CFG, asset(s, 'NEW01'), None, 50_000, 0)
+        self.assertGreater(new, top_up)  # antes de D9 (sem a diagonal) o reforco saia mais barato
+
+    def test_single_asset_penalty_is_lambda_times_value(self):
+        s = fx.snapshot()
+        st = state_of(s, {k: v for k, v in portfolio.initial(s, 0).holdings.items() if k[0] == fx.T0013})
+        self.assertEqual(CORR.value(st, CFG), -round(CFG.lambda_corr * 300_000))
+
+    def test_after_buy_equals_full_score_new_top_up_and_rf(self):
+        cases = ((snap_two_sectors(), ('NEW01', 'T0023', 'T0013', 'EXT01', 'CDB01', 'TESOURO-SELIC')),
+                 (fx.large_snapshot(), ('T0100', 'XL01', 'EL0011', 'FL0111', 'CDB-L', 'TESOURO-SELIC')))
+        checked = 0
+        for s, tickers in cases:
+            st = portfolio.initial(s, 3_000_000)
+            first = asset(s, tickers[0])
+            st, _g, _c = bought(st, first, '3')  # o 1o ticker ja tem compra: o proximo passo e reforco
+            for ticker in tickers:
+                a = asset(s, ticker)
+                for units in ('1', '25', '400'):
+                    after, gross, cost = bought(st, a, units)
+                    key = (a.id, a.routes[0].key, a.routes[0].platform)
+                    self.assertEqual(CORR.after_buy(st, CFG, a, key, gross, cost), CORR.value(after, CFG),
+                                     (ticker, units))
+                    self.assertEqual(objective.score_after_buy(st, CFG, a, a.routes[0].key, a.routes[0].platform,
+                                                               gross, cost),
+                                     objective.score(after, CFG)['total'], (ticker, units))
+                    checked += 1
+        self.assertEqual(checked, 36)
+
+    def test_carried_quadratic_form_matches_recomputation(self):
+        """O Q carregado nas compras/vendas (forma de variancia) e o mesmo do recalculo do zero, e o
+        teste nao passa no vazio: o memo carregado existe antes de ser lido."""
+        s = snap_two_sectors(correlations={'1:2': 0.85, '1:20': 0.1, '2:6': -0.2, '6:7': 0.5})
+        st = portfolio.initial(s, 2_000_000)
+        objective.score(st, CFG)
+        key = ('cfg', 'corr_quad', id(CFG))
+        for step in (lambda x: bought(x, asset(s, 'NEW01'), '5')[0],  # posicao nova
+                     lambda x: bought(x, asset(s, 'NEW01'), '4')[0],  # reforco
+                     lambda x: portfolio.sell(x, fx.T0023, 'b3', None, Decimal(50), CFG),  # zera a posicao
+                     lambda x: bought(x, asset(s, 'CDB01'), '1000')[0],  # renda fixa: Q nao muda
+                     lambda x: portfolio.sell(x, fx.T0013, 'b3', None, Decimal(7), CFG)):  # venda parcial
+            st = step(st)
+            self.assertIn(key, st.__dict__.get('_memo', {}))
+            fresh = replace(st, ops=st.ops)
+            fresh.__dict__.pop('_memo', None)
+            fresh.__dict__.pop('_values', None)
+            self.assertAlmostEqual(CORR._quad(st, CFG), CORR._quad(fresh, CFG), delta=1e-3)
+            self.assertEqual(CORR.value(st, CFG), CORR.value(fresh, CFG))
+            objective.score(st, CFG)
 
 
 def hold(s, quantities, cash=0):

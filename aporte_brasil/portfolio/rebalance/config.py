@@ -41,7 +41,7 @@ class Config:
     lambda_class: float = 2.0
     lambda_region: float = 1.0
     lambda_sector: float = 0.1
-    lambda_corr: float = 0.15
+    lambda_corr: float = 0.15  # D3; mantido em D9 (forma de variancia, rho_ii = 1): as guardas de D3 seguem
     corr_default: float = 0.3  # correlacao assumida para par sem historico
     corr_cluster_threshold: float = 0.8
     corr_cluster_limit_pct: float = 25.0

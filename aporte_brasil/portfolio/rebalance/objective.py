@@ -5,6 +5,7 @@ score depois de uma compra sem montar o estado (I1/R33), de exatamente o mesmo n
 """
 import math
 import re
+from itertools import chain
 from typing import Protocol
 
 from . import correlation, portfolio, returns, risk, rules
@@ -186,6 +187,20 @@ def _cross_sum(values: dict, rows: dict) -> float:
     return 2 * math.fsum(v * rows[i][j] * w for i, v in values.items() for j, w in values.items() if i < j)
 
 
+def _quad_sum(values: dict, rows: dict) -> float:
+    """Forma de variancia (D9): soma de V_i V_j rho_ij sobre TODOS os pares ordenados, com rho_ii = 1
+    (= soma V_i^2 + _cross_sum). A diagonal faz reforcar um nome so custar cada vez mais."""
+    return math.fsum(chain((v * v for v in values.values()),
+                           (2 * v * rows[i][j] * w for i, v in values.items() for j, w in values.items() if i < j)))
+
+
+def _quad_delta(values: dict, row: dict, aid: int, delta: int) -> float:
+    """Variacao de _quad_sum quando o ativo `aid` muda `delta` centavos (compra > 0, venda < 0):
+    2 delta (V_aid + soma_{j != aid} V_j rho_aid,j) + delta^2."""
+    own = values.get(aid, 0)
+    return 2 * delta * (own + math.fsum(v * row[j] for j, v in values.items() if j != aid)) + delta * delta
+
+
 def mean_correlation(state, cfg: Config) -> float | None:
     """Media de rho ponderada por w_i w_j sobre os pares nao-RF; None com menos de 2 ativos."""
     values, rows = _asset_values(state), _rho_rows(state.snapshot, cfg)
@@ -196,10 +211,15 @@ def mean_correlation(state, cfg: Config) -> float | None:
 
 
 def _carry_diversification(before, after, key, asset, delta) -> None:
-    """Passa ao estado novo (I1/R33) os valores por ativo/setor e a soma cruzada Q, ajustados so em
-    `key` (delta centavos), para que estados de trocas nao refacam a conta O(n^2)."""
+    """Passa ao estado novo (I1/R33) os valores por ativo/setor e a forma quadratica Q (D9), ajustados
+    so em `key` (delta centavos), para que estados de trocas nao refacam a conta O(n^2)."""
     cached = before.__dict__.get('_memo', {})
-    if is_fixed_income(asset) or not cached:
+    if not cached:
+        return
+    if is_fixed_income(asset):  # renda fixa fica fora dos dois termos: os derivados nao mudam
+        for mk, hit in cached.items():
+            if mk in ('asset_values', 'sector_values') or (isinstance(mk, tuple) and mk[:2] == ('cfg', 'corr_quad')):
+                portfolio.memo(after, mk, lambda h=hit: h)
         return
     gone = key not in after.holdings
     values = cached.get('asset_values')
@@ -219,11 +239,10 @@ def _carry_diversification(before, after, key, asset, delta) -> None:
         portfolio.memo(after, 'sector_values', lambda: new_s)
     if values is None:
         return
-    for mk, hit in [(m, h) for m, h in cached.items() if isinstance(m, tuple) and m[:2] == ('cfg', 'cross_sum')]:
-        cfg, cross = hit
-        row = _rho_rows(before.snapshot, cfg)[asset.id]
-        cross = cross + 2 * delta * math.fsum(v * row[j] for j, v in values.items() if j != asset.id)
-        portfolio.memo(after, mk, lambda c=(cfg, cross): c)
+    for mk, hit in [(m, h) for m, h in cached.items() if isinstance(m, tuple) and m[:2] == ('cfg', 'corr_quad')]:
+        cfg, quad = hit
+        quad = quad + _quad_delta(values, _rho_rows(before.snapshot, cfg)[asset.id], asset.id, delta)
+        portfolio.memo(after, mk, lambda c=(cfg, quad): c)
 
 
 portfolio.CARRIERS.append(_carry_diversification)
@@ -250,25 +269,28 @@ class SectorConcentration:
 
 
 class CorrelationPenalty:
-    """-lambda_corr x investido x soma_{i<j} 2 w_i w_j rho_ij sobre ativos nao-RF."""
+    """-lambda_corr x investido x soma_i soma_j w_i w_j rho_ij sobre ativos nao-RF, com rho_ii = 1 (D9).
+
+    Forma de variancia: a diagonal (soma w_i^2) faz o custo marginal de reforcar um ativo crescer
+    com o proprio peso, entao o aporte se espalha entre candidatos parecidos em vez de empilhar num so.
+    """
     name = 'CorrelationPenalty'
 
-    def _of(self, cross: float, inv: int, cfg):
-        return -round(cfg.lambda_corr * cross / inv) if inv else 0
+    def _of(self, quad: float, inv: int, cfg):
+        return -round(cfg.lambda_corr * quad / inv) if inv else 0
 
-    def _cross(self, state, cfg) -> float:
-        return portfolio.memo_cfg(state, 'cross_sum', cfg,
-                                  lambda: _cross_sum(_asset_values(state), _rho_rows(state.snapshot, cfg)))
+    def _quad(self, state, cfg) -> float:
+        return portfolio.memo_cfg(state, 'corr_quad', cfg,
+                                  lambda: _quad_sum(_asset_values(state), _rho_rows(state.snapshot, cfg)))
 
     def value(self, state, cfg):
-        return self._of(self._cross(state, cfg), portfolio.invested(state), cfg)
+        return self._of(self._quad(state, cfg), portfolio.invested(state), cfg)
 
     def after_buy(self, state, cfg, asset, key, gross, cost):
-        cross = self._cross(state, cfg)
-        if not is_fixed_income(asset):  # O(n): so os pares do ativo comprado mudam
-            row = _rho_rows(state.snapshot, cfg)[asset.id]
-            cross += 2 * gross * math.fsum(v * row[j] for j, v in _asset_values(state).items() if j != asset.id)
-        return self._of(cross, portfolio.invested(state) + gross, cfg)
+        quad = self._quad(state, cfg)
+        if not is_fixed_income(asset):  # O(n): so a linha e a diagonal do ativo comprado mudam
+            quad += _quad_delta(_asset_values(state), _rho_rows(state.snapshot, cfg)[asset.id], asset.id, gross)
+        return self._of(quad, portfolio.invested(state) + gross, cfg)
 
 
 class Costs:
