@@ -181,7 +181,7 @@
     const id = 'rb-chart-taxes', label = 'Custos, IR e vendas do mês contra a isenção';
     const t = r.taxes || {}, costs = objs(r.operations).reduce((s, o) => s + num(o.cost), 0), tax = num(t.total);
     const sales = num(t.month_sales_br_after), lim = num(t.exemption_limit) || 2000000;
-    const X0 = 190, W = 480, top = Math.max(1, costs, tax), sc = v => Math.max(0, v) / top * W;
+    const X0 = 190, W = 440, top = Math.max(1, costs, tax), sc = v => Math.max(0, v) / top * W;  // folga para o rótulo em R$
     let body = `<text x="${X0 - 8}" y="26" text-anchor="end" class="rb-t">IR total</text><rect x="${X0}" y="12" width="${Math.max(tax ? 1.5 : 0, sc(tax))}" height="18" class="rb-wf-down"><title>IR: ${esc(brl(tax))}</title></rect><text x="${X0 + sc(tax) + 6}" y="26" class="rb-t-small">${esc(brl(tax))}</text>`;
     body += `<text x="${X0 - 8}" y="58" text-anchor="end" class="rb-t"><title>Corretagem, IOF e spread</title>Custos</text><rect x="${X0}" y="44" width="${Math.max(costs ? 1.5 : 0, sc(costs))}" height="18" class="rb-wf-base"><title>Custos: ${esc(brl(costs))}</title></rect><text x="${X0 + sc(costs) + 6}" y="58" class="rb-t-small">${esc(brl(costs))}</text>`;
     const scale = Math.max(lim, sales) * 1.1, over = sales > lim;
@@ -199,9 +199,9 @@
       const td = o.terms_delta && typeof o.terms_delta === 'object' ? o.terms_delta : {};
       const ret = o.return_delta ?? td.ExpectedReturn, adj = o.targets_delta ?? (num(td.ClassDeviation) + num(td.RegionDeviation) + num(td.SoftRules));
       const pair = arr(o.swap).length ? '<small>troca: inclui a venda</small>' : '';
-      return `<tr><td><span class="tag ${o.side === 'buy' ? 'good' : 'warn'}">${esc(SIDE[o.side] || o.side)}</span></td><td><b>${esc(o.ticker)}</b>${why}</td><td>${esc(routeLabel(o.route, o.platform))}</td><td>${esc(qty(o.quantity))}</td><td>${esc(brl(o.gross))}</td><td>${esc(brl(o.cost))}</td><td>${esc(brl(o.tax))}</td><td>${esc(brl(ret))}</td><td>${esc(brl(adj))}</td><td>${esc(brl(o.gain_net))}</td><td>${esc(years(o.breakeven_h))}${pair}</td></tr>`;
+      return `<tr><td><span class="tag ${o.side === 'buy' ? 'good' : 'warn'}">${esc(SIDE[o.side] || o.side)}</span></td><td><b>${esc(o.ticker)}</b>${why}</td><td>${esc(routeLabel(o.route, o.platform))}<small>${esc(qty(o.quantity))} un.</small></td><td>${esc(brl(o.gross))}</td><td>${esc(brl(num(o.cost) + num(o.tax)))}<small>IR ${esc(brl(o.tax))}</small></td><td>${esc(brl(ret))}</td><td>${esc(brl(adj))}</td><td>${esc(brl(o.gain_net))}</td><td>${esc(years(o.breakeven_h))}${pair}</td></tr>`;
     }).join('');
-    return `<div class="table-wrap"><table class="rb-table"><thead><tr><th>Lado</th><th>Ativo</th><th>Rota</th><th>Quantidade</th><th>Valor</th><th>Custo</th><th>IR</th><th>Retorno esperado (R$ em H)</th><th>Ajuste de metas</th><th>Melhora no objetivo</th><th>Retorno do custo</th></tr></thead><tbody>${rows}</tbody></table></div><p class="form-hint">Melhora no objetivo = retorno esperado no horizonte + ajuste de metas (aproximação das metas de classe e região, em reais equivalentes) − custos − IR. Não é dinheiro a receber.</p>`;
+    return `<div class="table-wrap"><table class="rb-table"><thead><tr><th>Lado</th><th>Ativo</th><th>Rota e quantidade</th><th>Valor</th><th>Custo + IR</th><th>Retorno esperado (R$ em H)</th><th>Ajuste de metas</th><th>Melhora no objetivo</th><th>Retorno do custo</th></tr></thead><tbody>${rows}</tbody></table></div><p class="form-hint">Melhora no objetivo = retorno esperado no horizonte + ajuste de metas (aproximação das metas de classe e região, em reais equivalentes) − custos − IR. Não é dinheiro a receber.</p>`;
   }
 
   function swapsBlock(r) {
@@ -291,28 +291,48 @@
 <form id="rb-form"><div class="form-grid">
 <div class="field"><label for="rb-mode">Modo</label><select id="rb-mode" name="mode">${options(Object.entries(MODE_LABEL), 'aporte')}</select></div>
 <div class="field"><label for="rb-amount">Valor (R$)</label><input id="rb-amount" name="amount" type="number" step="0.01" min="0" max="1000000000000" inputmode="decimal"></div>
-<div class="field"><label for="rb-profile">Perfil</label><select id="rb-profile" name="profile">${options([['padrao', 'Padrão'], ['conservador', 'Conservador']], 'padrao')}</select></div>
+<div class="field"><label for="rb-profile">Perfil</label><input id="rb-profile" name="profile" list="rb-profiles" value="padrao" maxlength="40" autocomplete="off"><datalist id="rb-profiles">${options([['padrao', 'Padrão'], ['conservador', 'Conservador']], '')}</datalist><small class="form-hint">padrao, conservador ou um perfil seu de profiles.json</small></div>
 <div class="field"><label for="rb-asset">Ativo (venda dirigida)</label><select id="rb-asset" name="asset_id"><option value="">—</option>${options(assets, '')}</select></div>
 <div class="field"><label for="rb-qty">Quantidade (venda dirigida)</label><input id="rb-qty" name="quantity" type="number" step="any" min="0" inputmode="decimal"></div>
 <div class="field"><label class="check"><input type="checkbox" name="keep_cash">Manter o caixa da venda</label><label class="check"><input type="checkbox" name="allow_reallocation">Permitir realocação (vender para comprar)</label></div>
 ${Object.keys(REGION_LABEL).map(region).join('')}
 </div><p class="form-hint">Metas regionais: as três somando 100%, lembradas neste navegador. Vazias, a região não pesa no objetivo.</p><div class="form-error" role="alert" id="rb-error"${error ? ' style="display:block"' : ''}>${esc(error)}</div>
-<div class="actions"><button class="button" type="submit">Simular</button><button class="button secondary" type="button" id="rb-import">Importar JSON</button><input type="file" id="rb-file" accept="application/json,.json" hidden></div></form>
+<div class="actions"><button class="button" type="submit">Simular</button><button class="button secondary" type="button" id="rb-import">Importar JSON</button><button class="button secondary" type="button" id="rb-export" title="Baixa a carteira em JSON para usar com tools/rebalance_sim.py">Exportar snapshot</button><input type="file" id="rb-file" accept="application/json,.json" hidden></div></form>
 <div id="rb-result" aria-live="polite">${report ? rebalanceHTML(report) : ''}</div></details>`;
     }
 
     function show(rep) { const html = rebalanceHTML(rep); if (html === INVALID) throw new Error('Relatório inválido ou de versão não suportada.'); report = rep; error = ''; const out = q('#rb-result'); if (out) out.innerHTML = html; const e = q('#rb-error'); if (e) e.style.display = 'none'; }
     function fail(msg) { error = msg; const e = q('#rb-error'); if (e) { e.textContent = msg; e.style.display = 'block'; } }
 
-    async function submit(f) {
-      const d = Object.fromEntries(new FormData(f)), body = { mode: d.mode, profile: d.profile, keep_cash: !!f.elements.keep_cash.checked, allow_reallocation: !!f.elements.allow_reallocation.checked };
+    function request(f) {
+      const d = Object.fromEntries(new FormData(f)), body = { mode: d.mode, profile: String(d.profile || 'padrao').trim() || 'padrao', keep_cash: !!f.elements.keep_cash.checked, allow_reallocation: !!f.elements.allow_reallocation.checked };
       if (d.amount !== '') body.amount = Number(d.amount);
       if (d.asset_id) body.asset_id = Number(d.asset_id);
       if (d.quantity !== '') body.quantity = Number(d.quantity);
-      let targets;
-      try { targets = regionTargets({ US: d.region_US, GLOBAL: d.region_GLOBAL, EM: d.region_EM }); } catch (ex) { fail(ex.message); return; }
+      const targets = regionTargets({ US: d.region_US, GLOBAL: d.region_GLOBAL, EM: d.region_EM });
       remember(targets);
       if (targets) body.region_targets = targets;
+      return body;
+    }
+
+    // M11: snapshot da carteira em JSON para a CLI (fica no seu computador, sem criptografia)
+    async function exportSnapshot(btn) {
+      const f = q('#rb-form');
+      let body;
+      try { body = request(f); } catch (ex) { fail(ex.message); return; }
+      btn.disabled = true;
+      try {
+        const out = await api('/api/allocation/rebalance-snapshot', body);
+        const url = URL.createObjectURL(new Blob([JSON.stringify(out.snapshot, null, 2)], { type: 'application/json' }));
+        const a = document.createElement('a');
+        a.href = url; a.download = 'rebalance-snapshot.json'; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (ex) { fail(ex.message); } finally { btn.disabled = false; }
+    }
+
+    async function submit(f) {
+      let body;
+      try { body = request(f); } catch (ex) { fail(ex.message); return; }
       const btn = f.querySelector('button[type=submit]');
       btn.disabled = true;
       try { show(await api('/api/allocation/rebalance-search', body)); } catch (ex) { fail(ex.message); } finally { btn.disabled = false; }
@@ -322,7 +342,7 @@ ${Object.keys(REGION_LABEL).map(region).join('')}
     if (typeof prevView === 'function') w.longTermView = function () { return prevView.apply(this, arguments) + panel(); };
     document.addEventListener('toggle', e => { if (e.target.id === 'rb-panel') open = e.target.open; }, true);
     document.addEventListener('submit', e => { if (e.target.id === 'rb-form') { e.preventDefault(); submit(e.target); } });
-    document.addEventListener('click', e => { if (e.target.id === 'rb-import') q('#rb-file').click(); });
+    document.addEventListener('click', e => { if (e.target.id === 'rb-import') q('#rb-file').click(); if (e.target.id === 'rb-export') exportSnapshot(e.target); });
     document.addEventListener('change', async e => {
       if (e.target.id !== 'rb-file' || !e.target.files[0]) return;
       try {

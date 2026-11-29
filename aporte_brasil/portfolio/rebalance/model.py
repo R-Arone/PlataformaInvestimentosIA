@@ -4,9 +4,15 @@ Dinheiro em centavos (int), quantidades em Decimal, taxas em % a.a. (float).
 """
 from dataclasses import dataclass, field, fields
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 ROUTE_KEYS = ('b3', 'bdr', 'direct', 'treasury', 'offer')
+Q6 = Decimal('0.000001')  # quantidade fracionada: 6 casas
+
+
+def to_cents(value: Decimal) -> int:
+    """Centavos inteiros, arredondando metade para cima (padrao de todo o simulador)."""
+    return int(value.quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
 @dataclass(frozen=True)

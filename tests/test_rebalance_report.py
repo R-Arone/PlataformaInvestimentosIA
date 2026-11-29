@@ -256,6 +256,28 @@ class CliTests(unittest.TestCase):
             self.assertEqual(json.loads(files[0].read_text(encoding='utf-8'))['version'], 1)
             self.assertIn('Operações', proc.stdout)
 
+    def test_cli_help_mentions_plaintext_and_export(self):
+        """M11: --help avisa que o relatório é JSON sem criptografia e como obter o snapshot real."""
+        with tempfile.TemporaryDirectory() as d:
+            p = run_cli('--help', data_dir=d)
+        self.assertEqual(p.returncode, 0)
+        text = ' '.join(p.stdout.split())
+        self.assertIn('sem criptografia', text)
+        self.assertIn('Exportar snapshot', text)
+        self.assertIn('profiles.json', text)
+
+    def test_cli_uses_personal_profile(self):
+        with tempfile.TemporaryDirectory() as d:
+            sim = Path(d) / 'simulations'
+            sim.mkdir()
+            (sim / 'profiles.json').write_text(json.dumps({'meu_curto': {'horizon_years': 2}}), encoding='utf-8')
+            out = Path(d) / 'r.json'
+            p = run_cli('--snapshot', str(FIXTURE), '--amount', '1000', '--profile', 'meu_curto', '--out', str(out),
+                        data_dir=d)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            rep = json.loads(out.read_text(encoding='utf-8'))
+            self.assertEqual((rep['profile'], rep['premises']['horizon_years']), ('meu_curto', 2))
+
     def test_cli_out_option(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / 'sub' / 'r.json'

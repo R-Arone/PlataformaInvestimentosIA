@@ -26,17 +26,17 @@ def buy(st, aid, qty, route='b3', platform=None, cfg=CFG):
 class RiskTests(unittest.TestCase):
     def test_risk_tier_upgrade_never_downgrade(self):
         s = snap()
-        self.assertEqual(risk.tier(asset(s, product='Ação B3', quality=40), s, CFG), 'very_high')
-        self.assertEqual(risk.tier(asset(s, product='Ação B3', quality=95, volatility=.05), s, CFG), 'high')
+        self.assertEqual(risk.tier(asset(s, product='Ação B3', quality=40), s), 'very_high')
+        self.assertEqual(risk.tier(asset(s, product='Ação B3', quality=95, volatility=.05), s), 'high')
 
     def test_base_tiers(self):
         s = snap()
-        t = {a.ticker: risk.tier(a, s, CFG) for a in s.assets}
+        t = {a.ticker: risk.tier(a, s) for a in s.assets}
         self.assertEqual((t['TESOURO-SELIC'], t['CDB01']), ('low', 'low'))
         self.assertEqual((t['ETFBR11'], t['FII01']), ('medium', 'medium'))
         self.assertEqual(t['EXT01'], 'high')
-        self.assertEqual(risk.tier(asset(s, 'ETFBR11', sector='Setorial Tech'), s, CFG), 'very_high')
-        self.assertEqual(risk.tier(asset(s, 'FII01', sector='Tijolo'), s, CFG), 'high')
+        self.assertEqual(risk.tier(asset(s, 'ETFBR11', sector='Setorial Tech'), s), 'very_high')
+        self.assertEqual(risk.tier(asset(s, 'FII01', sector='Tijolo'), s), 'high')
 
     def test_volatility_above_q3_upgrades(self):
         s = snap()
@@ -44,8 +44,8 @@ class RiskTests(unittest.TestCase):
             (x for x in s.assets if x.asset_class == 'national'), (10, 11, 12))]
         extra = replace(nat[0], id=99, ticker='T9999', volatility=50.0)
         s2 = replace(s, assets=tuple(nat) + (extra,))
-        self.assertEqual(risk.tier(extra, s2, CFG), 'very_high')
-        self.assertEqual(risk.tier(nat[0], s2, CFG), 'high')
+        self.assertEqual(risk.tier(extra, s2), 'very_high')
+        self.assertEqual(risk.tier(nat[0], s2), 'high')
 
 
 class ScoreTests(unittest.TestCase):
@@ -295,7 +295,7 @@ class ExtraRuleTests(unittest.TestCase):
     def test_crypto_tier_and_zero_return(self):
         s = snap(changes={'T0023': {'asset_class': 'crypto', 'product': 'Cripto', 'sector': 'Cripto'}})
         a = next(x for x in s.assets if x.ticker == 'T0023')
-        self.assertEqual(risk.tier(a, s, CFG), 'very_high')
+        self.assertEqual(risk.tier(a, s), 'very_high')
         self.assertEqual(objective.ExpectedReturn().value(hold(s, {'T0023': 100}), CFG), 0)
 
     def test_risk_rf_unlisted_product_is_medium_and_thematic_accent(self):

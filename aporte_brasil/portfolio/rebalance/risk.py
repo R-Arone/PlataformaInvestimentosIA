@@ -33,7 +33,7 @@ def _high_volatility(asset: Asset, snapshot: Snapshot) -> bool:
     return asset.volatility > statistics.quantiles(vols, n=4)[2]
 
 
-def tier(asset: Asset, snapshot: Snapshot, cfg) -> str:
+def tier(asset: Asset, snapshot: Snapshot) -> str:
     """Sobe um nivel se qualidade < 50 ou volatilidade acima do 3o quartil da classe; nunca desce."""
     i = TIERS.index(_base(asset))
     if (asset.quality is not None and asset.quality < 50) or _high_volatility(asset, snapshot):
@@ -51,6 +51,6 @@ def tiers(snapshot: Snapshot) -> dict:
         return hit[1]
     if len(_CACHE) >= 16:
         _CACHE.clear()
-    out = {a.id: tier(a, snapshot, None) for a in snapshot.assets}
+    out = {a.id: tier(a, snapshot) for a in snapshot.assets}
     _CACHE[id(snapshot)] = (snapshot, out)
     return out

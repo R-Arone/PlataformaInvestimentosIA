@@ -1,11 +1,10 @@
 """Estado imutavel da carteira simulada e operacoes de compra/venda com custo."""
 from dataclasses import dataclass, replace
-from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 
 from . import costs, risk, taxes
 from .config import Config
-from .model import Asset, Operation, Position, Snapshot
+from .model import Asset, Operation, Position, Snapshot, to_cents
 
 _PRODUCT_BY_ROUTE = {'bdr': 'BDR', 'direct': 'Ação estrangeira'}  # R12
 REGIONS = ('US', 'GLOBAL', 'EM')
@@ -60,9 +59,6 @@ def route_of(asset: Asset, route_key: str, platform=None):
     raise ValueError(f'Rota {route_key} inexistente para {asset.ticker}.')
 
 
-def _cents(value: Decimal) -> int:
-    return int(value.quantize(Decimal(1), rounding=ROUND_HALF_UP))
-
 
 def memo(state: SimState, key, fn):
     """Valor derivado do estado, calculado uma vez: o estado e imutavel (I1/R33)."""
@@ -103,7 +99,7 @@ def iter_values(state: SimState):
             asset = index.get(aid)
             if asset is None:
                 raise ValueError(f'Ativo desconhecido: {aid}.')
-            cached.append((asset, rk, plat, _cents(qty * route_of(asset, rk, plat).price_cents)))
+            cached.append((asset, rk, plat, to_cents(qty * route_of(asset, rk, plat).price_cents)))
         cached = tuple(cached)
         object.__setattr__(state, '_values', cached)
     return iter(cached)
@@ -112,7 +108,7 @@ def iter_values(state: SimState):
 def _carry_values(before: SimState, after: SimState, key, asset: Asset, delta: int) -> SimState:
     """Passa ao estado novo os valores do anterior com so a posicao `key` alterada em `delta`.
 
-    O valor de uma posicao e _cents(qtd x preco) e o bruto da operacao e a diferenca desses
+    O valor de uma posicao e to_cents(qtd x preco) e o bruto da operacao e a diferenca desses
     totais, entao o resultado e identico ao recalculo completo (sem refazer Decimal por posicao).
     """
     totals = before.__dict__.get('_memo', {}).get('ops_totals')
@@ -206,7 +202,7 @@ def buy_quote(state: SimState, asset: Asset, route, platform, quantity: Decimal,
     """(bruto, custo de negociacao, custo total) de comprar `quantity` pela rota, sem montar o estado."""
     old_qty = state.holdings.get((asset.id, route.key, platform), (Decimal(0),))[0]
     price = route.price_cents
-    gross = _cents((old_qty + quantity) * price) - _cents(old_qty * price)  # total fecha ao centavo
+    gross = to_cents((old_qty + quantity) * price) - to_cents(old_qty * price)  # total fecha ao centavo
     trade = costs.trade_cost(route, gross, cfg)
     cost = trade
     if route.key == 'direct':
@@ -229,7 +225,7 @@ def buy(state: SimState, asset_id: int, route_key: str, platform, quantity: Deci
     key = (asset_id, route_key, platform)
     old_qty, old_avg, _ = state.holdings.get(key, (Decimal(0), 0, None))
     gross, trade, cost = buy_quote(state, asset, route, platform, quantity, cfg)
-    avg = _cents((old_qty * old_avg + gross + trade) / (old_qty + quantity))
+    avg = to_cents((old_qty * old_avg + gross + trade) / (old_qty + quantity))
     holdings = {**state.holdings, key: (old_qty + quantity, avg, state.snapshot.today)}
     remitted = dict(state.remitted)
     if route_key == 'direct':
@@ -249,7 +245,7 @@ def sell(state: SimState, asset_id: int, route_key: str, platform, quantity: Dec
     held, avg, bought_at = state.holdings.get(key, (Decimal(0), 0, None))
     if quantity > held:
         raise ValueError(f'Venda acima da posição de {asset.ticker}.')
-    gross = _cents(held * route.price_cents) - _cents((held - quantity) * route.price_cents)
+    gross = to_cents(held * route.price_cents) - to_cents((held - quantity) * route.price_cents)
     cost = costs.trade_cost(route, gross, cfg)
     if route_key == 'direct':
         cost += costs.remittance_cost(gross, platform, False, False, cfg)

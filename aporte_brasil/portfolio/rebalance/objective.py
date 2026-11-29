@@ -124,13 +124,18 @@ class Taxes:
         return -portfolio.ops_totals(state)[1]
 
 
+def _soft_penalty(rule, state, cfg) -> float:
+    """Centavos de penalidade da regra em modo suave: a propria (soft_penalty) ou p.p. x valor."""
+    own = getattr(rule, 'soft_penalty', None)
+    return own(state, cfg) if own else cfg.soft_penalty_cents_per_pp * rule.violation(state, cfg)
+
+
 class SoftRules:
     """R1: -penalidade x violacao absoluta das regras em modo suave."""
     name = 'SoftRules'
 
     def value(self, state, cfg):
-        return -round(sum(cfg.soft_penalty_cents_per_pp * r.violation(state, cfg)
-                          for r in rules.RULES if not rules.is_hard(r, cfg)))
+        return -round(sum(_soft_penalty(r, state, cfg) for r in rules.RULES if not rules.is_hard(r, cfg)))
 
 
 TERMS = (ExpectedReturn(), ClassDeviation(), RegionDeviation(), Costs(), Taxes(), SoftRules())

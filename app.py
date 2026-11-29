@@ -2060,6 +2060,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/allocation/rebalance-search':
                 from aporte_brasil.portfolio.rebalance import adapter
                 return self.respond(adapter.run(__import__(__name__),d))
+            if path == '/api/allocation/rebalance-snapshot':
+                from aporte_brasil.portfolio.rebalance import adapter
+                return self.respond(adapter.export_snapshot(__import__(__name__),d))
             if path == '/api/allocation/context':return self.respond(contrarian.refresh(__import__(__name__),d))
             if path == '/api/history/fetch':return self.respond(history_cache.fetch(__import__(__name__),d))
             if path == '/api/b3/commit':

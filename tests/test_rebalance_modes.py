@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -65,8 +66,8 @@ class LocalSwapTests(unittest.TestCase):
         self.assertEqual({x['reason'] for x in r['rejected_swaps']}, {'sem destino'})
 
     def test_tiny_chunk_reason(self):
-        r = search.run(snap({'TESOURO-SELIC', 'CDB01'}), config.load(overrides={'sell_chunk_cents': 0}),
-                       'realocacao')
+        # M10: a config recusa bloco < R$ 100; o ramo do motor segue testado sem a validação
+        r = search.run(snap({'TESOURO-SELIC', 'CDB01'}), replace(config.load(), sell_chunk_cents=0), 'realocacao')
         self.assertEqual([x['reason'] for x in r['rejected_swaps']], ['bloco abaixo do mínimo'])
 
     def test_recent_purchase_not_sold(self):

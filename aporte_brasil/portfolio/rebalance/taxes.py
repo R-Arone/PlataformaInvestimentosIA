@@ -7,10 +7,10 @@ sobre a parcela de rendimento do valor resgatado. O retorno da RF segue liquido
 de IR em returns.py (R30).
 """
 from dataclasses import dataclass, replace
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 
 from .config import Config
-from .model import Asset, Position, Snapshot
+from .model import Asset, Position, Snapshot, to_cents
 
 CATEGORIES = {'Ação B3': 'br_common', 'BDR': 'br_common', 'ETF · renda variável': 'br_common',
               'FII': 'fii', 'Ação estrangeira': 'foreign'}
@@ -32,12 +32,9 @@ def ledger_from(snapshot: Snapshot) -> TaxLedger:
                      dict(snapshot.carry_losses_cents), snapshot.foreign_year_net_cents)
 
 
-def _cents(value: Decimal) -> int:
-    return int(value.quantize(Decimal(1), rounding=ROUND_HALF_UP))
-
 
 def _tax(base_cents: int, pct) -> int:
-    return _cents(Decimal(base_cents) * Decimal(str(pct)) / Decimal(100))
+    return to_cents(Decimal(base_cents) * Decimal(str(pct)) / Decimal(100))
 
 
 def sale_tax(asset: Asset, position: Position, quantity: Decimal, price_cents: int,
@@ -64,8 +61,8 @@ def sale_tax(asset: Asset, position: Position, quantity: Decimal, price_cents: i
     """
     category = CATEGORIES.get(asset.product)
     if category is None and asset.rf_tax_pct is not None and asset.rf_gain_pct is not None:
-        gross = _cents(quantity * Decimal(price_cents))
-        gain = _cents(Decimal(gross) * Decimal(str(asset.rf_gain_pct)) / Decimal(100))
+        gross = to_cents(quantity * Decimal(price_cents))
+        gain = to_cents(Decimal(gross) * Decimal(str(asset.rf_gain_pct)) / Decimal(100))
         taxable = max(0, gain)
         return _tax(taxable, asset.rf_tax_pct), ledger, {
             'category': 'rf', 'gain_cents': gain, 'taxable_cents': taxable, 'rate_pct': asset.rf_tax_pct,
@@ -76,7 +73,7 @@ def sale_tax(asset: Asset, position: Position, quantity: Decimal, price_cents: i
                            'exempt': False, 'crossed_exemption': False, 'carry_used_cents': 0,
                            'reason': NO_TAX_REASON}
     pct = cfg.ir_pct[asset.product]
-    gain = _cents(quantity * (Decimal(price_cents) - Decimal(position.avg_cost_cents)))
+    gain = to_cents(quantity * (Decimal(price_cents) - Decimal(position.avg_cost_cents)))
     carry = dict(ledger.carry_losses_cents)
     available = carry.get(category, 0)
     used = 0
@@ -99,7 +96,7 @@ def sale_tax(asset: Asset, position: Position, quantity: Decimal, price_cents: i
         if used:
             set_carry(available - used)
     elif asset.product == 'Ação B3':
-        gross = _cents(quantity * Decimal(price_cents))
+        gross = to_cents(quantity * Decimal(price_cents))
         limit = cfg.br_exemption_cents
         exempt = sales + gross <= limit
         crossed = sales <= limit < sales + gross

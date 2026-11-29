@@ -5,6 +5,7 @@ from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
 from . import objective, portfolio, returns, rules, search
 from .config import Config
+from .model import Q6 as _Q6
 
 MODES = ('aporte', 'realocacao', 'venda_dirigida', 'resgate')
 NO_DESTINATION = 'sem destino'
@@ -12,7 +13,6 @@ LOW_GAIN = 'ganho insuficiente'
 PESSIMISTIC = 'cenário pessimista'
 TINY_CHUNK = 'bloco abaixo do mínimo'
 TARGET_TERMS = ('ClassDeviation', 'RegionDeviation', 'SoftRules')  # "ajuste de metas" (R38)
-_Q6 = Decimal('0.000001')
 
 
 # ---- apoio -----------------------------------------------------------------

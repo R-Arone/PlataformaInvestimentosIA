@@ -1,8 +1,8 @@
 """Custos de rota (B3/BDR) e de remessa ao exterior, com fontes dos padroes."""
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 
 from .config import Config
-from .model import Route
+from .model import Route, to_cents
 
 _CHECKED = '2026-11-28'
 
@@ -46,9 +46,6 @@ COST_SOURCES = {
 }
 
 
-def _cents(value: Decimal) -> int:
-    return int(value.quantize(Decimal(1), rounding=ROUND_HALF_UP))
-
 
 def _pct(amount_cents: int, pct) -> Decimal:
     return Decimal(amount_cents) * Decimal(str(pct)) / Decimal(100)
@@ -57,7 +54,7 @@ def _pct(amount_cents: int, pct) -> Decimal:
 def trade_cost(route: Route, gross_cents: int, cfg: Config) -> int:
     if route.key not in ('b3', 'bdr'):
         return 0
-    return cfg.brokerage_cents + _cents(_pct(gross_cents, cfg.b3_fee_pct))
+    return cfg.brokerage_cents + to_cents(_pct(gross_cents, cfg.b3_fee_pct))
 
 
 def remittance_cost(amount_cents: int, platform: str, outbound: bool, first: bool, cfg: Config) -> int:
@@ -65,7 +62,7 @@ def remittance_cost(amount_cents: int, platform: str, outbound: bool, first: boo
         raise ValueError(f'Plataforma desconhecida: {platform}.')
     total = _pct(amount_cents, cfg.spread_pct[platform])
     total += _pct(amount_cents, cfg.iof_pct if outbound else cfg.iof_inbound_pct)
-    cost = _cents(total)
+    cost = to_cents(total)
     if outbound and first:
         cost += cfg.remittance_fixed_cents[platform]
     return cost

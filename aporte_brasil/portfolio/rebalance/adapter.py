@@ -12,7 +12,7 @@ import statistics
 
 from aporte_brasil.company import stock_fundamentals
 from aporte_brasil.portfolio import holdings, investment_exposure, investment_risk, long_term
-from . import config, modes, portfolio, report, search
+from . import config, model, modes, portfolio, report, search
 from .model import Asset, Position, Route, Snapshot
 
 KEYS = {'mode', 'amount', 'asset_id', 'quantity', 'keep_cash', 'allow_reallocation', 'profile', 'overrides',
@@ -28,7 +28,7 @@ CASH_TICKER = 'TESOURO-SELIC'
 STALE_DAYS = 9999  # sem cotação: bloqueia a compra, mantém o valor pelo custo
 _PRODUCTS = {'stock': 'Ação B3', 'fii': 'FII', 'etf': 'ETF · renda variável', 'bdr': 'BDR',
              'foreign': 'Ação estrangeira', 'global_stock': 'Ação estrangeira',
-             'global_etf': 'ETF · renda variável', 'crypto': 'Cripto'}
+             'global_etf': 'ETF · renda variável', 'crypto': 'Bitcoin'}  # M8: nomes de tax_rules.PRODUCTS
 _ROUTES = {'stock': 'b3', 'fii': 'b3', 'etf': 'b3', 'bdr': 'bdr', 'foreign': 'direct',
            'global_stock': 'direct', 'global_etf': 'direct', 'crypto': 'offer'}
 # Falha nestes critérios do estudo = critério crítico (dívida/solvência ou governança).
@@ -93,7 +93,8 @@ def _inputs(app, data) -> dict:
         if type(flags[key]) is not bool:
             raise ValueError(f'Confirme explicitamente a opção de {label}.')
     profile = data.get('profile', 'padrao')
-    if profile not in config.PROFILES:
+    personal = config.read_profiles(config.profiles_path())  # M11: perfis pessoais, fora do Git
+    if not isinstance(profile, str) or profile not in {**personal, **config.PROFILES}:
         raise ValueError(f'Perfil desconhecido: {profile}.')
     overrides = data.get('overrides', {})
     if not isinstance(overrides, dict):
@@ -112,7 +113,7 @@ def _inputs(app, data) -> dict:
         _money(app, data, 'month_gains_br', 'Ganho do mês', low=-1e12)
     foreign = _money(app, data, 'foreign_year_net', 'Resultado anual no exterior', low=-1e12, default=0)
     return dict(mode=mode, amount_cents=amount_cents, asset_id=asset_id, quantity=quantity, profile=profile,
-                overrides=overrides, region_targets=_region_targets(data.get('region_targets')),
+                profiles=personal, overrides=overrides, region_targets=_region_targets(data.get('region_targets')),
                 rf_reference_real=None if rf is None else float(rf), default_platform=platform,
                 month_sales_br_cents=None if sales is None else _cents(sales),
                 month_gains_br_cents=None if gains is None else _cents(gains),
@@ -123,7 +124,7 @@ def _inputs(app, data) -> dict:
 def _config(inp) -> config.Config:
     """Config do perfil com as sobrescritas do pedido. Sem metas regionais o RegionDeviation já
     vale 0 (R37), então nada muda aqui."""
-    return config.load(inp['profile'], inp['overrides'])
+    return config.load(inp['profile'], inp['overrides'], inp['profiles'])
 
 
 # ---- leitura do estado ------------------------------------------------------------
@@ -290,6 +291,8 @@ def _market_asset(app, a, state, opts, classes, inp, warnings) -> Asset:
             region = 'GLOBAL'
         elif region not in portfolio.REGIONS and region != 'UNKNOWN':
             warnings.append(f"{a['ticker']}: região {region} fora das metas regionais (US, GLOBAL, EM).")
+    if typ == 'crypto' and positions:
+        warnings.append(f"{a['ticker']}: IR da venda de cripto não é calculado nesta simulação.")
     price_row, ai = row['price'], row['ai']
     discount = price_row.get('discount') if price_row['reading'].get('score') is not None else None
     return Asset(
@@ -476,6 +479,15 @@ def _snapshot(app, inp) -> tuple[Snapshot, list]:
 
 def snapshot_from_app(app, data) -> Snapshot:
     return _snapshot(app, _inputs(app, data))[0]
+
+
+def export_snapshot(app, data) -> dict:
+    """M11: snapshot da carteira em JSON (model.snapshot_to_json) para a CLI, com os avisos.
+
+    Mesmas opções e mesmas leituras locais do endpoint de simulação; não grava nada.
+    """
+    snapshot, warnings = _snapshot(app, _inputs(app, data))
+    return {'snapshot': model.snapshot_to_json(snapshot), 'warnings': warnings}
 
 
 def run(app, data) -> dict:

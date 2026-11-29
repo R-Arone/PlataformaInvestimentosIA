@@ -14,7 +14,7 @@ import test_app as baseline
 from test_long_term import LocalApp, asset
 from aporte_brasil.market import recommendation_signals
 from aporte_brasil.portfolio import portfolio_strategy
-from aporte_brasil.portfolio.rebalance import adapter, config, objective, portfolio
+from aporte_brasil.portfolio.rebalance import adapter, config, model, objective, portfolio
 
 app = baseline.app
 DAY = LocalApp.today()
@@ -314,6 +314,36 @@ class SnapshotTests(unittest.TestCase):
             if sw['sell']['ticker'] in ('XFAKE', 'XFAK34'):
                 self.assertFalse({b['ticker'] for b in sw['buys']} & {'XFAKE', 'XFAK34'})
 
+    def test_crypto_product_and_tax_warning(self):
+        """M8: produto 'Bitcoin' (como em tax_rules.PRODUCTS) e aviso de que o IR de cripto não entra."""
+        local = local_app()
+        coin = held(asset(7, typ='crypto', ticker='XCOIN', sector='Cripto'), 1, 300)
+        coin.pop('company_research')
+        local.data['assets'].append(coin)
+        local.data['allocation'] = portfolio_strategy.allocation(local.data['assets'], local.data['fixed'],
+                                                                 local.data['settings'], local.age)
+        s, warnings = adapter._snapshot(local, adapter._inputs(local, {'amount': 1000}))
+        self.assertEqual(by_ticker(s)['XCOIN'].product, 'Bitcoin')
+        from aporte_brasil.portfolio import tax_rules
+        self.assertIn('Bitcoin', tax_rules.PRODUCTS)
+        self.assertTrue(any(w.startswith('XCOIN:') and 'cripto' in w for w in warnings), warnings)
+
+    def test_personal_profiles_from_private_file(self):
+        """M11: perfil pessoal de data_dir()/simulations/profiles.json aceito no pedido."""
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'profiles.json'
+            path.write_text(json.dumps({'meu_longo': {'horizon_years': 9}}), encoding='utf-8')
+            with patch.object(config, 'profiles_path', return_value=path):
+                cfg, opts = options(local_app(), {'amount': 1000, 'profile': 'meu_longo'})
+                self.assertEqual((cfg.horizon_years, opts['profile']), (9, 'meu_longo'))
+                rep = adapter.run(local_app(), {'amount': 1000, 'profile': 'meu_longo'})
+                self.assertEqual((rep['profile'], rep['premises']['horizon_years']), ('meu_longo', 9))
+            with patch.object(config, 'profiles_path', return_value=Path(d) / 'nada.json'):
+                with self.assertRaisesRegex(ValueError, 'Perfil desconhecido'):
+                    options(local_app(), {'amount': 1000, 'profile': 'meu_longo'})
+
     def test_ai_score_maps_to_bayes(self):
         signal = dict(available=True, score=80, models=[], reason='', horizon=20)
         with patch.object(recommendation_signals, 'ai', return_value=signal):
@@ -451,9 +481,9 @@ class EndpointTests(unittest.TestCase):
         self.addCleanup(modules.stop)
         return server.server_port
 
-    def post(self, port, data, csrf=None):
+    def post(self, port, data, csrf=None, path='/api/allocation/rebalance-search'):
         c = http.client.HTTPConnection('127.0.0.1', port, timeout=60)
-        c.request('POST', '/api/allocation/rebalance-search', json.dumps(data),
+        c.request('POST', path, json.dumps(data),
                   {'Content-Type': 'application/json', 'X-CSRF-Token': app.CSRF if csrf is None else csrf})
         r = c.getresponse()
         body = json.loads(r.read())
@@ -484,6 +514,28 @@ class EndpointTests(unittest.TestCase):
         self.assertIn('Modo desconhecido', body['error'])
         status, _ = self.post(port, {'mode': 'aporte', 'amount': 1000}, csrf='errado')
         self.assertEqual(status, 403)
+
+    def test_export_snapshot_endpoint_feeds_the_cli(self):
+        """M11: o app exporta o snapshot (sem rede, sem gravar) e a CLI simula sobre ele."""
+        aid = self.asset('ABCD3')
+        self.complete(aid)
+        self.trade(aid, qty=20, price=20, dt=app.today().replace(day=1).isoformat())
+        app.mutate('/api/settings', {'allocation_targets': {k: 100 if k == 'national' else 0
+                                                            for k in portfolio_strategy.CLASSES}})
+        port = self.serve()
+        with app.connect() as c:
+            before = c.serialize()
+        with patch.object(app, 'request_json', side_effect=AssertionError('Sem rede no simulador')):
+            status, body = self.post(port, {'region_targets': {'US': 100}}, path='/api/allocation/rebalance-snapshot')
+        self.assertEqual(status, 200, body)
+        with app.connect() as c:
+            self.assertEqual(c.serialize(), before)
+        snap = model.snapshot_from_json(body['snapshot'])
+        self.assertIn('ABCD3', [a.ticker for a in snap.assets])
+        self.assertEqual(snap.region_targets, {'US': 100.0})
+        self.assertIsInstance(body['warnings'], list)
+        status, body = self.post(port, {'mode': 'x'}, path='/api/allocation/rebalance-snapshot')
+        self.assertEqual(status, 400)
 
     def test_month_gains_derived_from_real_trades(self):
         aid = self.asset('ABCD3')

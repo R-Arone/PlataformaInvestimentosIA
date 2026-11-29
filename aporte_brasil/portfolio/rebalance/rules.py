@@ -149,20 +149,30 @@ def _months_before(d: date, months: int) -> date:
     return date(y, m0 + 1, min(d.day, calendar.monthrange(y, m0 + 1)[1]))
 
 
+MIN_HOLD_SOFT_PCT = 10  # M7: em modo suave, vender compra recente custa 10% do valor vendido
+
+
 class MinHolding:
     name, hard = 'MinHolding', True
 
     def worse_after_buy(self, state, cfg, asset, gross):  # compra nao vende nada
         return False
 
-    def violation(self, state, cfg, denominator=None):  # nao depende de pesos
+    def _sold_cents(self, state, cfg) -> int:
         cutoff = _months_before(state.snapshot.today, cfg.min_hold_months)
         total = 0
         for op in state.ops:
             at = op.reason.get('compra_em') if op.side == 'sell' else None
             if at and date.fromisoformat(at) > cutoff:
                 total += op.gross_cents
-        return total / 100
+        return total
+
+    def violation(self, state, cfg, denominator=None):  # nao depende de pesos; em reais
+        return self._sold_cents(state, cfg) / 100
+
+    def soft_penalty(self, state, cfg) -> float:
+        """Penalidade em centavos no modo suave (M7): 10% do vendido, nao reais x centavos/p.p."""
+        return self._sold_cents(state, cfg) * MIN_HOLD_SOFT_PCT / 100
 
 
 RULES = (IssuerLimit(), SectorLimit(), ClassBand(), RiskBands(), MinHolding())

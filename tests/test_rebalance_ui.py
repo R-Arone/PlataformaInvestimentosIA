@@ -186,7 +186,8 @@ class RenderTests(unittest.TestCase):
         """I6/R38: colunas de retorno esperado, ajuste de metas e melhora no objetivo."""
         rep = build('realocacao', 0, snapshot=overvalued())
         html = self.render(rep)
-        for col in ('Retorno esperado (R$ em H)', 'Ajuste de metas', 'Melhora no objetivo', 'Retorno do custo'):
+        for col in ('Rota e quantidade', 'Custo + IR', 'Retorno esperado (R$ em H)', 'Ajuste de metas',
+                    'Melhora no objetivo', 'Retorno do custo'):
             self.assertIn(f'<th>{col}</th>', html.replace('&#36;', '$'))
         self.assertNotIn('Ganho líquido esperado', html)
         self.assertIn('ajuste de metas', html)  # na lista de trocas
@@ -261,6 +262,15 @@ class RenderTests(unittest.TestCase):
         for key in ('id="rb-region-${k}"', 'region_US', 'region_GLOBAL', 'region_EM', 'localStorage',
                     'body.region_targets'):
             self.assertIn(key, js)
+
+    def test_panel_exports_snapshot_and_accepts_personal_profiles(self):
+        """M11: botão de exportar o snapshot (endpoint próprio) e perfil livre com sugestões."""
+        js = JS.read_text(encoding='utf-8')
+        self.assertIn('/api/allocation/rebalance-snapshot', js)
+        self.assertIn('id="rb-export"', js)
+        self.assertIn('rebalance-snapshot.json', js)
+        self.assertIn('list="rb-profiles"', js)
+        self.assertIn('profiles.json', js)
 
     def test_rejects_unknown_version(self):
         html = self.render({'version': 2})

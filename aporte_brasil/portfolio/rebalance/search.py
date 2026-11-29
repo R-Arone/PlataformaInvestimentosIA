@@ -1,13 +1,17 @@
-"""Busca gulosa de aporte: compra o passo de maior ganho por real e explica os bloqueios."""
+"""Busca gulosa de aporte: compra o passo de maior ganho por real e explica os bloqueios.
+
+Ciclo de import: modes.py usa este modulo (greedy_buy, sell_block). Os pontos de entrada
+`local_swap` e `run` daqui so repassam para modes.py com import tardio, para que quem usa a
+busca importe um modulo so sem criar o ciclo no carregamento.
+"""
 from dataclasses import dataclass, replace
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
 from . import objective, portfolio, rules
 from .config import Config
-from .model import Asset, Operation, is_fixed_income
+from .model import Q6 as _Q6, Asset, Operation, is_fixed_income
 
 _WHOLE_UNIT_ROUTES = ('b3', 'bdr')
-_Q6 = Decimal('0.000001')
 BLOCK_QUOTE = 'Cotação ausente ou com mais de 7 dias'
 BLOCK_FX = 'Câmbio ausente para compra no exterior'
 BLOCK_CASH = 'Dinheiro insuficiente para o mínimo por ativo'

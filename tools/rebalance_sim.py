@@ -12,18 +12,32 @@ from aporte_brasil.core import private_storage  # noqa: E402
 from aporte_brasil.portfolio.rebalance import config, model, report, search  # noqa: E402
 
 
+EPILOG = """\
+Snapshot da carteira real: no app, aba Aportes, painel "Busca de aportes", botão
+"Exportar snapshot" (grava o JSON no seu computador).
+
+Perfis pessoais: <pasta de dados>/simulations/profiles.json, no formato
+{"nome": {"parâmetro": valor}}, fora do Git.
+
+Atenção: o relatório é gravado em JSON sem criptografia (texto puro) em
+<pasta de dados>/simulations/, mesmo quando o banco do app está protegido por senha.
+"""
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         self.exit(2, f'Erro: argumentos inválidos ({message}).\n')
 
 
 def _parser():
-    p = _Parser(prog='rebalance_sim.py', description='Simula aporte e rebalanceamento.', add_help=False)
+    p = _Parser(prog='rebalance_sim.py', description='Simula aporte e rebalanceamento.', add_help=False,
+                epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('-h', '--help', action='help', help='mostra esta ajuda')
     p.add_argument('--snapshot', help='arquivo JSON do snapshot da carteira')
     p.add_argument('--mode', default='aporte', help='aporte, realocacao, venda_dirigida ou resgate')
     p.add_argument('--amount', default='0', help='valor em reais (aporte, resgate ou venda)')
-    p.add_argument('--profile', default='padrao', help='perfil de configuração (padrao, conservador)')
+    p.add_argument('--profile', default='padrao',
+                   help='perfil de configuração (padrao, conservador ou um perfil pessoal de profiles.json)')
     p.add_argument('--asset-id', help='id do ativo (venda dirigida)')
     p.add_argument('--quantity', help='quantidade a vender (venda dirigida)')
     p.add_argument('--keep-cash', action='store_true', help='não recomprar após a venda dirigida')
@@ -50,7 +64,7 @@ def _run(args):
             snapshot = model.snapshot_from_json(json.load(f))
     except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as exc:
         raise ValueError(f'Não foi possível ler o snapshot: {exc}.') from None
-    cfg = config.load(args.profile)
+    cfg = config.load(args.profile, profiles=config.read_profiles(config.profiles_path()))
     amount = int((_number(args.amount, 'Valor') * 100).quantize(Decimal(1)))
     try:
         asset_id = None if args.asset_id is None else int(args.asset_id)

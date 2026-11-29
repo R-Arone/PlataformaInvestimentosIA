@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from .. import portfolio_strategy
-from . import costs, objective, portfolio, returns, risk
+from . import costs, objective, portfolio, returns
 from .config import Config
 from .model import is_fixed_income
 

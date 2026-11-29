@@ -1,6 +1,13 @@
-"""Configuracao do simulador de rebalanceamento (valores padrao da spec)."""
+"""Configuracao do simulador de rebalanceamento (valores padrao da spec).
+
+Perfis embutidos em PROFILES; perfis pessoais (M11) num JSON fora do Git, em
+private_storage.data_dir()/simulations/profiles.json: {"nome": {"parametro": valor}}.
+"""
 import copy
+import json
+import re
 from dataclasses import dataclass, field, fields, replace
+from pathlib import Path
 
 RULES = ('IssuerLimit', 'SectorLimit', 'ClassBand', 'RiskBands', 'MinHolding')
 
@@ -117,9 +124,18 @@ def _validate(c: Config):
         raise ValueError('Modo de regra inválido: use hard ou soft para cada regra.')
     if c.risk_high_min > c.risk_high_max:
         raise ValueError('Faixa de risco alto inválida.')
-    _int_range(c, 'step_cash_divisor', 0, 1000)
-    _int_range(c, 'swap_step_divisor', 0, 1000)
-    _int_range(c, 'max_evaluations', 1000, 2_000_000)
+    # M10: limites que mantem cada simulacao curta (o endpoint roda dentro do REQUEST_LOCK)
+    for name, lo, hi in _INT_BOUNDS:
+        _int_range(c, name, lo, hi)
+
+
+_INT_BOUNDS = (
+    ('step_cash_divisor', 0, 1000), ('swap_step_divisor', 0, 1000), ('max_evaluations', 1000, 2_000_000),
+    ('max_swap_iter', 0, 200), ('direct_step_cents', 1000, 10_000_000), ('b3_step_units', 1, 100_000),
+    ('sell_chunk_cents', 10_000, 100_000_000), ('min_ticket_cents', 0, 100_000_000),
+    ('min_hold_months', 0, 120), ('max_quote_age_days', 0, 3650), ('max_balance_age_days', 0, 3650),
+    ('brokerage_cents', 0, 100_000_000), ('br_exemption_cents', 0, 10**12),
+    ('sell_min_gain_cents', 0, 10**12), ('soft_penalty_cents_per_pp', 0, 10**12))
 
 
 def _int_range(c: Config, name: str, lo: int, hi: int):
@@ -128,12 +144,14 @@ def _int_range(c: Config, name: str, lo: int, hi: int):
         raise ValueError(f'{name} deve ser inteiro de {lo} a {hi}.')
 
 
-def load(profile: str = 'padrao', overrides: dict | None = None) -> Config:
-    if profile not in PROFILES:
+def load(profile: str = 'padrao', overrides: dict | None = None, profiles: dict | None = None) -> Config:
+    """Config do perfil (embutido ou de `profiles`, ex.: read_profiles(profiles_path())) + sobrescritas."""
+    table = {**(profiles or {}), **PROFILES}
+    if profile not in table:
         raise ValueError(f'Perfil desconhecido: {profile}.')
     known = {f.name for f in fields(Config)}
     merged = {}
-    for source in (PROFILES[profile], overrides or {}):
+    for source in (table[profile], overrides or {}):
         for k, v in source.items():
             if k not in known:
                 raise ValueError(f'Parâmetro desconhecido: {k}.')
@@ -149,3 +167,38 @@ def load(profile: str = 'padrao', overrides: dict | None = None) -> Config:
     cfg = replace(base, **merged)
     _validate(cfg)
     return cfg
+
+
+PROFILE_NAME = re.compile(r'[a-z0-9_-]{1,40}')
+
+
+def profiles_path() -> Path:
+    """Arquivo dos perfis pessoais, na pasta de dados privada (nunca no repositorio)."""
+    from aporte_brasil.core import private_storage
+    return private_storage.data_dir() / 'simulations' / 'profiles.json'
+
+
+def read_profiles(path) -> dict:
+    """Perfis pessoais do arquivo JSON {nome: {parametro: valor}}; {} se o arquivo nao existe.
+
+    Nomes em minusculas (letras, numeros, _ e -), sem repetir os perfis embutidos; cada perfil e
+    validado como em load() (parametro desconhecido ou fora da faixa -> ValueError).
+    """
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise ValueError(f'Não foi possível ler os perfis em {path.name} (profiles.json): {exc}.') from None
+    if not isinstance(data, dict):
+        raise ValueError('profiles.json deve ser um objeto {"nome": {"parâmetro": valor}}.')
+    out = {}
+    for name, over in data.items():
+        if not isinstance(name, str) or not PROFILE_NAME.fullmatch(name) or name in PROFILES:
+            raise ValueError(f'Nome de perfil inválido em profiles.json: {name}.')
+        if not isinstance(over, dict):
+            raise ValueError(f'Perfil {name} em profiles.json deve ser um objeto.')
+        load('padrao', over)  # valida
+        out[name] = copy.deepcopy(over)
+    return out
