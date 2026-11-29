@@ -122,9 +122,9 @@ def _sector_key(asset):
     """Setor do ativo no termo de concentracao; None = fora (renda fixa, ETF amplo)."""
     if is_fixed_income(asset):
         return None
-    if rules._is_etf(asset):
-        return _SECTOR_SUFFIX.sub('', asset.sector) if risk.is_thematic(asset) else None
-    return asset.sector
+    if risk.is_broad_etf(asset):
+        return None
+    return _SECTOR_SUFFIX.sub('', asset.sector) if rules._is_etf(asset) else asset.sector
 
 
 def _sector_keys(snapshot) -> dict:

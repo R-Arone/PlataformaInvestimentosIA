@@ -12,6 +12,12 @@ def is_thematic(asset: Asset) -> bool:
     return any(w in sector for w in ('setorial', 'temático', 'tematico'))
 
 
+def is_broad_etf(asset: Asset) -> bool:
+    """ETF amplo (produto ETF sem tema/segmento): diversificado por construcao, fica fora do termo
+    de setor e dos grupos de correlacao (D8)."""
+    return asset.product.startswith('ETF') and not is_thematic(asset)
+
+
 def _base(asset: Asset) -> str:
     if asset.asset_class == 'crypto':
         return 'very_high'

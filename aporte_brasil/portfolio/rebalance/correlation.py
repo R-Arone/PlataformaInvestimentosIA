@@ -7,6 +7,7 @@ import statistics
 from itertools import combinations
 
 from .model import Asset, Snapshot, is_fixed_income
+from .risk import is_broad_etf
 
 _MIN_STDEV = 1e-10  # abaixo disso a série é tratada como constante (ruído de ponto flutuante)
 
@@ -62,13 +63,16 @@ def clusters(snapshot: Snapshot, cfg) -> list[frozenset[int]]:
     """Grupos de ativos de renda variavel muito correlacionados (componentes conexos).
 
     Aresta quando a correlacao conhecida do par e >= cfg.corr_cluster_threshold; o padrao
-    (corr_default) nunca cria aresta. So grupos com 2+ ativos; calculado uma vez por snapshot e limiar.
+    (corr_default) nunca cria aresta. ETF amplo (risk.is_broad_etf) fica fora, como no e como aresta
+    (D8): e diversificado por construcao, e em reais os ETFs internacionais amplos andam juntos pelo
+    dolar, o que juntaria toda a classe num grupo so. So grupos com 2+ ativos; calculado uma vez por
+    snapshot e limiar.
     """
     key = (id(snapshot), cfg.corr_cluster_threshold)
     hit = _CLUSTER_CACHE.get(key)
     if hit is not None and hit[0] is snapshot:
         return hit[1]
-    eligible = {a.id for a in snapshot.assets if not is_fixed_income(a)}
+    eligible = {a.id for a in snapshot.assets if not is_fixed_income(a) and not is_broad_etf(a)}
     parent = {i: i for i in eligible}
 
     def find(i):

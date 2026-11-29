@@ -226,18 +226,34 @@ def hold(s, quantities, cash=0):
     return replace(portfolio.initial(s, cash), holdings=holdings)
 
 
+# ETFs setoriais entram nos grupos (D8: so o ETF amplo fica fora); com eles a fixture tem dois grupos
+THEMATIC = {'ETFUS11': {'sector': 'Tecnologia · setorial'}, 'ETFBR11': {'sector': 'Energia · setorial'}}
+
+
 class ClusterRuleTests(unittest.TestCase):
-    """Valores: T0013 3000/un, T0023 2000/un, ETFBR11 10000/un, ETFUS11 12000/un. Grupos: {T0013,T0023}, {ETFUS11,EXT01}."""
+    """Valores: T0013 3000/un, T0023 2000/un, ETFBR11 10000/un, ETFUS11 12000/un.
+    Grupos: {T0013,T0023}; com ETFUS11 setorial (THEMATIC) tambem {ETFUS11,EXT01}."""
     RULE = rules.CorrelationCluster()
 
     def test_clusters_from_fixture(self):
         got = correlation.clusters(fx.snapshot(), CFG)
+        self.assertEqual(got, [frozenset({fx.T0013, fx.T0023})])  # ETFUS11 amplo: 4:6 = 0,82 nao cria grupo
+        got = correlation.clusters(fx.snapshot(changes=THEMATIC), CFG)
         self.assertEqual(sorted(map(sorted, got)),
                          sorted([sorted([fx.T0013, fx.T0023]), sorted([fx.ETFUS11, fx.EXT01])]))
         self.assertTrue(all(isinstance(c, frozenset) for c in got))
 
+    def test_broad_etf_is_neither_node_nor_edge(self):
+        """D8: o ETF amplo nao entra no grupo nem liga outros ativos (T0013~ETFBR11~EXT01 nao encadeia)."""
+        s = fx.snapshot(correlations={'1:3': 0.95, '3:6': 0.95, '3:4': 0.99})
+        self.assertEqual(correlation.clusters(s, CFG), [])
+        st = hold(s, {'ETFBR11': 50, 'ETFUS11': 50})  # 100% em ETFs amplos muito correlacionados
+        self.assertEqual(self.RULE.breakdown(st, CFG), {})
+        themed = fx.snapshot(correlations={'1:3': 0.95, '3:6': 0.95}, changes=THEMATIC)
+        self.assertEqual(correlation.clusters(themed, CFG), [frozenset({fx.T0013, fx.ETFBR11, fx.EXT01})])
+
     def test_clusters_are_cached_per_snapshot_and_threshold(self):
-        s = fx.snapshot()
+        s = fx.snapshot(changes=THEMATIC)
         self.assertIs(correlation.clusters(s, CFG), correlation.clusters(s, CFG))
         low = config.load(overrides={'corr_cluster_threshold': 0.55})  # 1:3 = 0.6 entra: T0013, T0023, ETFBR11
         self.assertEqual(sorted(map(sorted, correlation.clusters(s, low))),
@@ -253,7 +269,7 @@ class ClusterRuleTests(unittest.TestCase):
         self.assertEqual(correlation.clusters(fx.snapshot(correlations={'1:2': 0.79}), CFG), [])
 
     def test_components_are_transitive_and_fixed_income_excluded(self):
-        s = fx.snapshot(correlations={'1:2': 0.9, '2:3': 0.9, '3:9': 0.99, '8:1': 0.95})
+        s = fx.snapshot(correlations={'1:2': 0.9, '2:3': 0.9, '3:9': 0.99, '8:1': 0.95}, changes=THEMATIC)
         self.assertEqual(correlation.clusters(s, CFG), [frozenset({fx.T0013, fx.T0023, fx.ETFBR11})])
 
     def test_cluster_rule_blocks_buy_that_worsens(self):
@@ -295,7 +311,7 @@ class ClusterRuleTests(unittest.TestCase):
         self.assertEqual(rules.check_buy(st, a, gross, CFG), [{'rule': 'CorrelationCluster'}])
 
     def test_per_key_check_rejects_swap_that_creates_new_cluster_breach(self):
-        s = fx.snapshot()
+        s = fx.snapshot(changes=THEMATIC)
         st = hold(s, {'T0013': 100, 'ETFBR11': 40, 'ETFUS11': 15})  # total 880000: g1 300000 (~34%), g2 180000 (~20,5%)
         swap = portfolio.sell(st, fx.T0013, 'b3', None, Decimal(10), CFG)  # g1 cai a 270000
         swap = portfolio.buy(swap, fx.ETFUS11, 'b3', None, Decimal(10), CFG)  # g2 sobe a 300000 (~34% do total
@@ -308,7 +324,7 @@ class ClusterRuleTests(unittest.TestCase):
         self.assertGreater(after[fx.ETFUS11], before.get(fx.ETFUS11, 0.0))  # ...o comprado passa a violar
 
     def test_block_reason_names_the_worsened_group(self):
-        s = fx.snapshot()
+        s = fx.snapshot(changes=THEMATIC)
         st = hold(s, {'T0013': 100, 'ETFBR11': 40, 'ETFUS11': 15})
         swap = portfolio.sell(st, fx.T0013, 'b3', None, Decimal(10), CFG)
         swap = portfolio.buy(swap, fx.ETFUS11, 'b3', None, Decimal(10), CFG)

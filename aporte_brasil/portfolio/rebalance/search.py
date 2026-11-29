@@ -7,6 +7,7 @@ busca importe um modulo so sem criar o ciclo no carregamento.
 from dataclasses import dataclass, replace
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
+from .. import portfolio_strategy
 from . import objective, portfolio, rules
 from .config import Config
 from .model import Q6 as _Q6, Asset, Operation, is_fixed_income
@@ -146,6 +147,32 @@ def _precheck(state, asset, route, cfg: Config) -> str | None:
     if route.key == 'direct' and state.snapshot.usd_brl is None:
         return BLOCK_FX
     return None
+
+
+def class_goal_warnings(state, cfg: Config) -> list[str]:
+    """D8: avisa quando uma classe esta abaixo da banda e TODOS os seus ativos compraveis estao em
+    grupos de correlacao acima do teto (regra dura): a meta da classe e o teto nao cabem juntos."""
+    rule = rules.CorrelationCluster()
+    if not rules.is_hard(rule, cfg):
+        return []
+    over = [g for g in rule.groups(state, cfg) if g['weight'] > g['limit'] + rules.EPS]
+    if not over:
+        return []
+    snap, weights, out = state.snapshot, portfolio.weights(state, 'class'), []
+    for cls, target in snap.class_targets.items():
+        if weights.get(cls, 0.0) >= target - cfg.class_band_pp - rules.EPS:
+            continue
+        buyable = {a.id for a in snap.assets if a.asset_class == cls and not is_fixed_income(a)
+                   and any(_precheck(state, a, r, cfg) is None for r in a.routes)}
+        groups = [g for g in over if buyable & set(g['ids'])]
+        if not buyable or buyable - {i for g in groups for i in g['ids']}:
+            continue
+        where = '; '.join(f"grupo {', '.join(g['tickers'])}: {rules._fmt_pct(g['weight'])}%" for g in groups)
+        out.append(f'A meta de {portfolio_strategy.CLASSES.get(cls, cls)} não pode ser atingida com o teto de '
+                   f'grupos de {rules._fmt_pct(cfg.corr_cluster_limit_pct)}% ({where}, com todos os ativos '
+                   'compráveis da classe). Para comprar, mude CorrelationCluster para suave ou suba '
+                   'corr_cluster_limit_pct.')
+    return out
 
 
 def sell_block(state, asset, route_key: str, platform, cfg: Config) -> str | None:

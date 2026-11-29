@@ -334,6 +334,8 @@ def run(snapshot, cfg: Config, mode: str, amount_cents: int = 0, asset_id: int |
         out['warnings'].append(f'{cap.message.replace(" neste aporte", "")} atingido; a sobra foi para o caixa')
     if flags.get('swap_cap'):
         out['warnings'].append(f"{flags['swap_cap']} atingido; algumas trocas ficaram limitadas")
+    if mode != 'resgate':  # D8: meta de classe x teto de grupos (o resgate nao compra)
+        out['warnings'].extend(search.class_goal_warnings(state, cfg))
     if budget.exhausted:
         out['warnings'].append(budget.warning())
     out['state'] = state
