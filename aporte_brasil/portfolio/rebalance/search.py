@@ -16,25 +16,72 @@ BLOCK_REGION = 'Exposição a conferir: cadastre a composição antes de comprar
 BLOCK_NO_GAIN = 'Sem ganho líquido'
 
 
+class Budget:
+    """Teto de avaliacoes de compra por simulacao (R33). Ao atingir, a busca para e avisa."""
+
+    def __init__(self, limit: int):
+        self.limit, self.used = limit, 0
+
+    @property
+    def exhausted(self) -> bool:
+        return self.used >= self.limit
+
+    def warning(self) -> str:
+        return (f'Busca interrompida no limite de avaliações ({self.limit}): o resultado é parcial e '
+                'a sobra fica no caixa. Aumente max_evaluations ou simule um valor menor.')
+
+
 @dataclass(frozen=True)
 class Move:
+    """Compra de um passo avaliada. O estado depois da compra so e montado quando usado (R33)."""
     asset: Asset
     route: object
-    op: Operation | None
-    after: object  # SimState ou None
+    quantity: Decimal | None
     gain: float | None  # ganho por real
     blocked: str | None
+    before: object = None  # SimState de partida
+    cfg: Config | None = None
+    built: object = None  # SimState ja montado na avaliacao (regra/termo sem atalho)
+
+    @property
+    def after(self):
+        if self.blocked is not None:
+            return None
+        if self.built is None:
+            object.__setattr__(self, 'built', portfolio.buy(self.before, self.asset.id, self.route.key,
+                                                            self.route.platform, self.quantity, self.cfg))
+        return self.built
+
+    @property
+    def op(self) -> Operation | None:
+        after = self.after
+        return after.ops[-1] if after is not None else None
+
+
+def _blocked(asset, route, reason: str, gain: float | None = None) -> Move:
+    return Move(asset, route, None, gain, reason)
 
 
 def _first_buy(state, asset_id: int) -> bool:
-    return not any(o.side == 'buy' and o.asset_id == asset_id for o in state.ops)
+    return asset_id not in portfolio.bought_ids(state)
 
 
-def step_quantity(state, asset, route, cfg: Config) -> Decimal:
-    """Quantidade de um passo (R19). Primeira compra do ativo na simulacao alcanca o minimo por ativo."""
+def step_cents(state, cfg: Config, divisor: int | None = None) -> int:
+    """Passo em reais (R33): max(direct_step, caixa / divisor); divisor 0 desliga.
+
+    `divisor` padrao = cfg.step_cash_divisor; as tentativas de troca usam cfg.swap_step_divisor.
+    """
+    div = cfg.step_cash_divisor if divisor is None else divisor
+    return max(cfg.direct_step_cents, state.cash_cents // div if div else 0)
+
+
+def step_quantity(state, asset, route, cfg: Config, divisor: int | None = None) -> Decimal:
+    """Quantidade de um passo (R19, R33). Primeira compra do ativo na simulacao alcanca o minimo
+    por ativo; o passo cresce com o caixa restante e e arredondado para a unidade da rota."""
     price = route.price_cents
     first = _first_buy(state, asset.id)
-    target = max(cfg.direct_step_cents, cfg.min_ticket_cents) if first else cfg.direct_step_cents
+    step = step_cents(state, cfg, divisor)
+    target = max(step, cfg.min_ticket_cents) if first else step
     if route.key in _WHOLE_UNIT_ROUTES:
         units = -(-target // price)  # teto
         return Decimal(max(cfg.b3_step_units, units))
@@ -52,26 +99,34 @@ def _precheck(state, asset, route, cfg: Config) -> str | None:
     return None
 
 
-def _evaluate(state, asset, route, cfg: Config, base_score: int) -> Move:
+def _evaluate(state, asset, route, cfg: Config, base_score: int, divisor: int | None = None) -> Move:
     reason = _precheck(state, asset, route, cfg)
     if reason:
-        return Move(asset, route, None, None, None, reason)
+        return _blocked(asset, route, reason)
     cash_reason = BLOCK_CASH if _first_buy(state, asset.id) else BLOCK_CASH_NEXT
-    qty = step_quantity(state, asset, route, cfg)
-    if qty <= 0:
-        return Move(asset, route, None, None, None, cash_reason)
-    after = portfolio.buy(state, asset.id, route.key, route.platform, qty, cfg)
-    op = after.ops[-1]
-    if after.cash_cents < 0:
-        return Move(asset, route, None, None, None, cash_reason)
-    violations = rules.check(state, after, cfg)
+    qty = step_quantity(state, asset, route, cfg, divisor)
+    if qty <= 0 or float(qty) * route.price_cents - 2 > state.cash_cents:  # bruto >= qtd x preco - 1
+        return _blocked(asset, route, cash_reason)
+    gross, _trade, cost = portfolio.buy_quote(state, asset, route, route.platform, qty, cfg)
+    if gross + cost > state.cash_cents:
+        return _blocked(asset, route, cash_reason)
+    violations = rules.check_buy(state, asset, gross, cfg)
+    built = None
+    if violations is None:  # regra sem atalho para compra: avalia no estado montado
+        built = portfolio.buy(state, asset.id, route.key, route.platform, qty, cfg)
+        violations = rules.check(state, built, cfg)
     if violations:
-        return Move(asset, route, None, None, None, f"Regra: {violations[0]['rule']}")
-    spent = op.gross_cents + op.cost_cents
-    gain = (objective.score(after, cfg)['total'] - base_score) / spent if spent > 0 else 0.0
+        return _blocked(asset, route, f"Regra: {violations[0]['rule']}")
+    spent = gross + cost
+    after_score = None if built else objective.score_after_buy(state, cfg, asset, route.key, route.platform,
+                                                               gross, cost)
+    if after_score is None:
+        built = built or portfolio.buy(state, asset.id, route.key, route.platform, qty, cfg)
+        after_score = objective.score(built, cfg)['total']
+    gain = (after_score - base_score) / spent if spent > 0 else 0.0
     if gain <= 0:
-        return Move(asset, route, None, None, gain, BLOCK_NO_GAIN)
-    return Move(asset, route, op, after, gain, None)
+        return _blocked(asset, route, BLOCK_NO_GAIN, gain)
+    return Move(asset, route, qty, gain, None, state, cfg, built)
 
 
 def _pairs(state, exclude_issuers):
@@ -82,9 +137,13 @@ def _pairs(state, exclude_issuers):
             yield asset, route
 
 
-def _moves(state, cfg: Config, exclude_issuers=frozenset()) -> list[Move]:
+def _moves(state, cfg: Config, exclude_issuers=frozenset(), divisor: int | None = None,
+           budget: Budget | None = None) -> list[Move]:
     base = objective.score(state, cfg)['total']
-    return [_evaluate(state, a, r, cfg, base) for a, r in _pairs(state, exclude_issuers)]
+    moves = [_evaluate(state, a, r, cfg, base, divisor) for a, r in _pairs(state, exclude_issuers)]
+    if budget is not None:
+        budget.used += len(moves)
+    return moves
 
 
 def candidate_moves(state, cfg: Config) -> list:
@@ -109,11 +168,17 @@ def _ranking(moves: list[Move]) -> list[dict]:
     return rows
 
 
-def greedy_buy(state, cfg: Config, exclude_issuers: frozenset = frozenset()):
-    """Compra repetidamente o passo de maior ganho por real. Devolve (estado final, ranking da 1a iteracao)."""
+def greedy_buy(state, cfg: Config, exclude_issuers: frozenset = frozenset(), divisor: int | None = None,
+               budget: Budget | None = None):
+    """Compra repetidamente o passo de maior ganho por real. Devolve (estado final, ranking da 1a iteracao).
+
+    `divisor`: passo = caixa / divisor (R33; padrao cfg.step_cash_divisor). `budget`: para quando o
+    teto de avaliacoes acaba (o chamador avisa)."""
     ranking = None
     while True:
-        moves = _moves(state, cfg, exclude_issuers)
+        if budget is not None and budget.exhausted and ranking is not None:
+            return state, ranking
+        moves = _moves(state, cfg, exclude_issuers, divisor, budget)
         if ranking is None:
             ranking = _ranking(moves)
         best = _best(moves)

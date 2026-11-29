@@ -53,7 +53,7 @@ def pessimistic(state, cfg: Config) -> int:
     """Retorno anual no cenario pessimista, em centavos: soma de valor x r_pessimista / 100."""
     total = 0.0
     for asset, _rk, _plat, v in portfolio.iter_values(state):
-        r = returns.expected(asset, state.snapshot, cfg, 'pessimistic')['total']
+        r = returns.expected_total(asset, state.snapshot, cfg, 'pessimistic')
         total += v * (r or 0.0) / 100
     return round(total)
 
@@ -69,14 +69,15 @@ def _op_row(state, op, with_tax: bool) -> dict:
 
 # ---- troca local -------------------------------------------------------------
 
-def _trial(state, base: dict, guard_floor: int, position, cfg: Config):
+def _trial(state, base: dict, guard_floor: int, position, cfg: Config, budget=None):
     """Avalia vender um bloco de `position` e comprar com o dinheiro. Devolve (troca, motivo)."""
     asset, rk, plat, held = position
     qty = _chunk(asset, rk, held, cfg.sell_chunk_cents, platform=plat)
     if qty <= 0:
         return None, TINY_CHUNK
     sold = portfolio.sell(state, asset.id, rk, plat, qty, cfg)
-    trial, _ = search.greedy_buy(sold, cfg, exclude_issuers=frozenset({asset.issuer}))
+    trial, _ = search.greedy_buy(sold, cfg, exclude_issuers=frozenset({asset.issuer}),
+                                 divisor=cfg.swap_step_divisor, budget=budget)
     new_ops = trial.ops[len(state.ops):]
     if len(new_ops) == 1:
         return None, NO_DESTINATION
@@ -114,7 +115,7 @@ def _swap_key(s: dict):
     return (-ratio, -s['net'], not s['_easy'], s['sell']['ticker'], s['sell']['route'])
 
 
-def swap_search(state, cfg: Config, max_iter: int = 50):
+def swap_search(state, cfg: Config, max_iter: int = 50, budget=None):
     """Troca local. Devolve (estado, trocas aceitas, trocas rejeitadas da 1a iteracao).
 
     R23: a trava pessimista compara com o estado de entrada da fase (nao so com o anterior),
@@ -124,10 +125,12 @@ def swap_search(state, cfg: Config, max_iter: int = 50):
     guard_floor = pessimistic(state, cfg) - round(cfg.pessimistic_limit_pct / 100 * portfolio.total(state))
     swaps, rejected = [], None
     for _ in range(max_iter):
+        if budget is not None and budget.exhausted:
+            break
         base = objective.score(state, cfg)
         accepted, first_rejected = [], []
         for position in _positions(state, cfg):
-            swap, reason = _trial(state, base, guard_floor, position, cfg)
+            swap, reason = _trial(state, base, guard_floor, position, cfg, budget)
             if reason is None:
                 accepted.append(swap)
                 continue
@@ -279,21 +282,25 @@ def run(snapshot, cfg: Config, mode: str, amount_cents: int = 0, asset_id: int |
     """
     _validate(mode, amount_cents, asset_id, quantity)
     out = {'ranking': [], 'swaps': [], 'rejected_swaps': [], 'warnings': []}
+    budget = search.Budget(cfg.max_evaluations)  # R33: o resgate nao para no meio (fora do teto)
     if mode == 'aporte':
-        state, out['ranking'] = search.greedy_buy(portfolio.initial(snapshot, amount_cents), cfg)
+        state, out['ranking'] = search.greedy_buy(portfolio.initial(snapshot, amount_cents), cfg, budget=budget)
         if allow_reallocation:
-            state, out['swaps'], out['rejected_swaps'] = swap_search(state, cfg, cfg.max_swap_iter)
+            state, out['swaps'], out['rejected_swaps'] = swap_search(state, cfg, cfg.max_swap_iter, budget)
         state = search.fill_cash(state, cfg)
     elif mode == 'realocacao':
         state, out['swaps'], out['rejected_swaps'] = swap_search(portfolio.initial(snapshot, 0), cfg,
-                                                                 cfg.max_swap_iter)
+                                                                 cfg.max_swap_iter, budget)
     elif mode == 'venda_dirigida':
         state = _directed_sale(portfolio.initial(snapshot, 0), cfg, asset_id, quantity,
                                0 if quantity is not None else amount_cents)
         if not keep_cash:
             issuer = portfolio.asset_of(state, asset_id).issuer
-            state, out['ranking'] = search.greedy_buy(state, cfg, exclude_issuers=frozenset({issuer}))
+            state, out['ranking'] = search.greedy_buy(state, cfg, exclude_issuers=frozenset({issuer}),
+                                                      budget=budget)
     else:
         state, out['warnings'] = _withdraw(portfolio.initial(snapshot, 0), cfg, amount_cents)
+    if budget.exhausted:
+        out['warnings'].append(budget.warning())
     out['state'] = state
     return out

@@ -78,3 +78,22 @@ def expected(asset: Asset, snapshot: Snapshot, cfg: Config, scenario: str | None
             steps.append({'label': label, 'pp': pp})
             total += pp
     return {'base': base, 'steps': steps, 'total': total}
+
+
+_MEMO: dict = {}
+
+
+def expected_total(asset: Asset, snapshot: Snapshot, cfg: Config, scenario: str | None = None) -> float | None:
+    """`expected(...)['total']` memoizado por (snapshot, cfg), ambos imutaveis (I1/R33)."""
+    key = (id(snapshot), id(cfg))
+    hit = _MEMO.get(key)
+    if hit is None or hit[0] is not snapshot or hit[1] is not cfg:
+        if len(_MEMO) >= 16:
+            _MEMO.clear()
+        hit = (snapshot, cfg, {})
+        _MEMO[key] = hit
+    table = hit[2]
+    k = (asset.id, scenario)
+    if k not in table:
+        table[k] = expected(asset, snapshot, cfg, scenario)['total']
+    return table[k]

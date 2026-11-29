@@ -83,19 +83,22 @@ class GreedyTests(unittest.TestCase):
         self.assertNotIn(fx.ETFXX11, {o.asset_id for o in st.ops})
 
     def test_step_quantity_non_first_and_direct(self):
+        fixed = config.load(overrides={'step_cash_divisor': 0})  # R19 puro: passo fixo de R$ 100
         st = portfolio.initial(fx.snapshot(), 1_000_000)
         t = portfolio.asset_of(st, fx.T0023)  # R$ 20 por unidade
         st = portfolio.buy(st, fx.T0023, 'b3', None, Decimal(25), CFG)
-        self.assertEqual(search.step_quantity(st, t, t.routes[0], CFG), Decimal(5))  # ceil(10000/2000)
+        self.assertEqual(search.step_quantity(st, t, t.routes[0], fixed), Decimal(5))  # ceil(10000/2000)
+        # R33: com o padrao, o passo e caixa/50 (~R$ 190 de R$ 9.500) -> ceil(18999/2000) = 10 unidades
+        self.assertEqual(search.step_quantity(st, t, t.routes[0], CFG), Decimal(10))
         big = fx.snapshot(changes={'T0023': {'routes': (fx.Route('b3', None, 50000, False, 0),)}})
         st2 = portfolio.buy(portfolio.initial(big, 1_000_000), fx.T0023, 'b3', None, Decimal(1), CFG)
         t2 = portfolio.asset_of(st2, fx.T0023)
-        self.assertEqual(search.step_quantity(st2, t2, t2.routes[0], CFG), Decimal(1))  # b3_step_units
+        self.assertEqual(search.step_quantity(st2, t2, t2.routes[0], fixed), Decimal(1))  # b3_step_units
         e = portfolio.asset_of(st, fx.EXT01)
         direct = next(r for r in e.routes if r.key == 'direct')
-        self.assertEqual(search.step_quantity(st, e, direct, CFG), Decimal('1.000000'))  # 1a compra: min R$500
+        self.assertEqual(search.step_quantity(st, e, direct, fixed), Decimal('1.000000'))  # 1a compra: min R$500
         st3 = portfolio.buy(st, fx.EXT01, 'direct', 'inter', Decimal('0.2'), CFG)
-        self.assertEqual(search.step_quantity(st3, e, direct, CFG), Decimal('0.200000'))
+        self.assertEqual(search.step_quantity(st3, e, direct, fixed), Decimal('0.200000'))
 
     def test_cash_label_after_first_buy(self):
         s = snap({'T0023'})

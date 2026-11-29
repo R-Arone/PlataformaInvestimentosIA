@@ -39,7 +39,7 @@ def _premises(snapshot, cfg: Config) -> dict:
 def _expected_return_pct(state, cfg: Config):
     total = weighted = 0
     for asset, _rk, _plat, v in portfolio.iter_values(state):
-        r = returns.expected(asset, state.snapshot, cfg)['total']
+        r = returns.expected_total(asset, state.snapshot, cfg)
         total += v
         weighted += v * (r or 0.0)
     return weighted / total if total else 0.0

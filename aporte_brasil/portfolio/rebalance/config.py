@@ -53,6 +53,9 @@ class Config:
     thesis_discount_pct: float = -20
     thesis_pessimistic_pp: float = -5
     max_swap_iter: int = 50
+    step_cash_divisor: int = 50  # R33: passo = max(direct_step_cents, caixa / divisor); 0 desliga
+    swap_step_divisor: int = 2  # R33: nas tentativas de troca o passo e caixa / 2 (~R$ 500 de R$ 1.000)
+    max_evaluations: int = 200_000  # R33: teto de avaliacoes por simulacao (aviso ao atingir)
 
 
 # Perfis: sobrescritas sobre os padroes.
@@ -113,6 +116,15 @@ def _validate(c: Config):
         raise ValueError('Modo de regra inválido: use hard ou soft para cada regra.')
     if c.risk_high_min > c.risk_high_max:
         raise ValueError('Faixa de risco alto inválida.')
+    _int_range(c, 'step_cash_divisor', 0, 1000)
+    _int_range(c, 'swap_step_divisor', 0, 1000)
+    _int_range(c, 'max_evaluations', 1000, 2_000_000)
+
+
+def _int_range(c: Config, name: str, lo: int, hi: int):
+    v = getattr(c, name)
+    if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+        raise ValueError(f'{name} deve ser inteiro de {lo} a {hi}.')
 
 
 def load(profile: str = 'padrao', overrides: dict | None = None) -> Config:

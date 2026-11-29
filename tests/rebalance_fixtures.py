@@ -84,3 +84,45 @@ def snapshot(stale=(), changes=None, **fields):
         foreign_year_net_cents=0)
     data.update(fields)
     return Snapshot(**data)
+
+
+def large_snapshot(**fields):
+    """Carteira ficticia de 30 ativos (~R$ 320 mil) para os testes de desempenho (I1)."""
+    assets = []
+    sectors = ('Energia', 'Bancos', 'Varejo', 'Saneamento', 'Mineração')
+    for i in range(15):
+        price = 1500 + 250 * i
+        assets.append(_asset(100 + i, f'T{100 + i:04d}', f'Emissor L{i}', 'national', 'BR', sectors[i % 5],
+                             'Ação B3', [Route('b3', None, price, False, 0)],
+                             [_pos('b3', None, str(400 + 10 * i), price - 200, date(2025, 1, 10))],
+                             quality=40 + 3 * i, discount=-15.0 + 3 * i, volatility=20.0 + i,
+                             scenario_pp={'base': 6.0 + i % 4, 'pessimistic': -3.0}))
+    for i in range(5):
+        assets.append(_asset(200 + i, f'FL{i:02d}11', f'Fundo L{i}', 'fii', 'BR', 'Papel' if i % 2 else 'Logística',
+                             'FII', [Route('b3', None, 900 + 40 * i, False, 0)],
+                             [_pos('b3', None, str(1500 + 100 * i), 880, date(2025, 2, 2))],
+                             volatility=10.0 + i, scenario_pp={'base': 8.0, 'pessimistic': -2.0}))
+    for i, region in enumerate(('US', 'US', 'GLOBAL', 'EM')):
+        assets.append(_asset(300 + i, f'EL{i:02d}11', f'Gestora L{i}', 'international', region, 'Amplo',
+                             'ETF · renda variável', [Route('b3', None, 9000 + 500 * i, False, 0)],
+                             [_pos('b3', None, str(60 + 5 * i), 8500, date(2025, 3, 3))],
+                             volatility=17.0 + i, scenario_pp={'base': 7.0, 'pessimistic': -6.0}))
+    for i in range(4):
+        assets.append(_asset(400 + i, f'XL{i:02d}', f'Emissor XL{i}', 'international', 'US', 'Tecnologia',
+                             'Ação estrangeira',
+                             [Route('direct', 'inter', 60000 + 5000 * i, True, 0),
+                              Route('bdr', None, 6000 + 500 * i, False, 0)],
+                             [_pos('direct', 'inter', str(8 + i), 50000, date(2025, 2, 2))],
+                             quality=60 + 5 * i, discount=5.0, volatility=30.0 + i,
+                             scenario_pp={'base': 9.0, 'pessimistic': -8.0}))
+    assets.append(_asset(500, 'TESOURO-SELIC', 'Tesouro Nacional', 'rf', 'BR', 'Soberano', 'Tesouro',
+                         [Route('treasury', None, 1_500_000, True, 0)],
+                         [_pos('treasury', None, '3', 1_400_000, date(2025, 1, 2))],
+                         fixed_rate_real=6.0, is_cash=True))
+    assets.append(_asset(501, 'CDB-L', 'Banco L', 'rf', 'BR', 'Financeiro', 'CDB',
+                         [Route('offer', None, 100, True, 0)],
+                         [_pos('offer', None, '20000', 100, None)], fixed_rate_real=7.0))
+    base = snapshot()
+    data = {f: getattr(base, f) for f in base.__dataclass_fields__}
+    data.update(assets=tuple(assets), **fields)
+    return Snapshot(**data)
