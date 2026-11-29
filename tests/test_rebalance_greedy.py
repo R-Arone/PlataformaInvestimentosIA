@@ -107,7 +107,8 @@ class GreedyTests(unittest.TestCase):
         self.assertEqual(ranking[0]['blocked'], search.BLOCK_CASH_NEXT)
 
     def test_single_remittance_fixed_fee(self):
-        cfg = config.load(overrides={'remittance_fixed_cents': {'inter': 5000, 'xp': 5000}})
+        cfg = config.load(overrides={'remittance_fixed_cents': {'inter': 5000, 'xp': 5000},
+                                     'lambda_sector': 0.0, 'lambda_corr': 0.0})  # isola a tarifa fixa
         s = snap({'EXT01'}, class_targets=INTL_ONLY)
         s = fx.replace(s, assets=tuple(fx.replace(a, routes=tuple(r for r in a.routes if r.key == 'direct'))
                                        for a in s.assets))

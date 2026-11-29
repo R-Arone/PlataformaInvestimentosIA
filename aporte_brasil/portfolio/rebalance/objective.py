@@ -4,10 +4,12 @@ Somas de float usam math.fsum (independe da ordem), para que score_after_buy, qu
 score depois de uma compra sem montar o estado (I1/R33), de exatamente o mesmo numero.
 """
 import math
+import re
 from typing import Protocol
 
-from . import portfolio, returns, rules
+from . import correlation, portfolio, returns, risk, rules
 from .config import Config
+from .model import is_fixed_income
 
 
 class Term(Protocol):
@@ -28,10 +30,16 @@ def issuer_weights(state) -> dict:
     return portfolio.weights(state, 'issuer')
 
 
-def warnings(state) -> list:
+def warnings(state, cfg: Config | None = None) -> list:
     tickers = dict.fromkeys(a.ticker for a, *_x in portfolio.iter_values(state)
                             if a.asset_class == 'international' and a.region not in portfolio.REGIONS)
-    return [f'{t}: exposição a conferir, fora da meta regional' for t in tickers]
+    out = [f'{t}: exposição a conferir, fora da meta regional' for t in tickers]
+    cfg = cfg or Config()
+    snapshot = state.snapshot
+    no_history = sorted(correlation.missing(snapshot, snapshot.assets, cfg))
+    if no_history:
+        out.append(f'Sem correlação histórica para {", ".join(no_history)}: usado {cfg.corr_default:g}')
+    return out
 
 
 def _deviation(weights: dict, targets: dict, base: int, lam: float) -> int:
@@ -104,6 +112,132 @@ class RegionDeviation:
         return self._of(rules._after_buy(state, 'region', k, gross), state, cfg)
 
 
+# ---- diversificacao: concentracao setorial e correlacao (pesos por ativo, sobre o investido, R11) ----
+
+_SECTOR_SUFFIX = re.compile(r'\s*·\s*(setorial|tem[aá]tico)\s*$', re.IGNORECASE)
+_SECTOR_KEYS: dict = {}
+_RHO_ROWS: dict = {}
+
+
+def _sector_key(asset):
+    """Setor do ativo no termo de concentracao; None = fora (renda fixa, ETF amplo)."""
+    if is_fixed_income(asset):
+        return None
+    if rules._is_etf(asset):
+        return _SECTOR_SUFFIX.sub('', asset.sector) if risk.is_thematic(asset) else None
+    return asset.sector
+
+
+def _sector_keys(snapshot) -> dict:
+    """id -> setor (ou None), calculado uma vez por snapshot (como risk.tiers)."""
+    hit = _SECTOR_KEYS.get(id(snapshot))
+    if hit is not None and hit[0] is snapshot:
+        return hit[1]
+    if len(_SECTOR_KEYS) >= 16:
+        _SECTOR_KEYS.clear()
+    out = {a.id: _sector_key(a) for a in snapshot.assets}
+    _SECTOR_KEYS[id(snapshot)] = (snapshot, out)
+    return out
+
+
+def _rho_rows(snapshot, cfg) -> dict:
+    """id -> {id do outro -> rho} entre ativos nao-RF, uma vez por (snapshot, corr_default)."""
+    hit = _RHO_ROWS.get(id(snapshot))
+    if hit is not None and hit[0] is snapshot and hit[1] == cfg.corr_default:
+        return hit[2]
+    if len(_RHO_ROWS) >= 16:
+        _RHO_ROWS.clear()
+    var = [a for a in snapshot.assets if not is_fixed_income(a)]
+    rows = {a.id: {b.id: correlation.rho(snapshot, a, b, cfg) for b in var if b.id != a.id} for a in var}
+    _RHO_ROWS[id(snapshot)] = (snapshot, cfg.corr_default, rows)
+    return rows
+
+
+def _asset_values(state) -> dict:
+    """id -> valor (centavos, somando rotas) dos ativos nao-RF da carteira."""
+    def build():
+        out: dict = {}
+        for asset, _rk, _plat, value in portfolio.iter_values(state):
+            if not is_fixed_income(asset):
+                out[asset.id] = out.get(asset.id, 0) + value
+        return out
+    return portfolio.memo(state, 'asset_values', build)
+
+
+def _sector_values(state) -> dict:
+    """setor -> valor (centavos) dos ativos que entram no termo setorial."""
+    def build():
+        keys, out = _sector_keys(state.snapshot), {}
+        for asset, _rk, _plat, value in portfolio.iter_values(state):
+            k = keys[asset.id]
+            if k is not None:
+                out[k] = out.get(k, 0) + value
+        return out
+    return portfolio.memo(state, 'sector_values', build)
+
+
+def sector_hhi(state) -> float:
+    """Soma de (peso do setor / 100)^2 sobre o investido: 0 a 1 (0 sem carteira)."""
+    inv = portfolio.invested(state)
+    return sum(v * v for v in _sector_values(state).values()) / (inv * inv) if inv else 0.0
+
+
+def _cross_sum(values: dict, rows: dict) -> float:
+    """Soma de V_i V_j rho_ij sobre pares ordenados i != j (= 2 x a soma dos pares i<j)."""
+    return 2 * math.fsum(v * rows[i][j] * w for i, v in values.items() for j, w in values.items() if i < j)
+
+
+def mean_correlation(state, cfg: Config) -> float | None:
+    """Media de rho ponderada por w_i w_j sobre os pares nao-RF; None com menos de 2 ativos."""
+    values, rows = _asset_values(state), _rho_rows(state.snapshot, cfg)
+    weight = math.fsum(v * w for i, v in values.items() for j, w in values.items() if i < j)
+    if len(values) < 2 or not weight:
+        return None
+    return _cross_sum(values, rows) / 2 / weight
+
+
+class SectorConcentration:
+    """-lambda_sector x investido x soma_setor (w_s/100)^2; fora RF e ETF amplo."""
+    name = 'SectorConcentration'
+
+    def _of(self, sums: dict, inv: int, cfg):
+        if not inv:
+            return 0
+        return -round(cfg.lambda_sector * sum(v * v for v in sums.values()) / inv)
+
+    def value(self, state, cfg):
+        return self._of(_sector_values(state), portfolio.invested(state), cfg)
+
+    def after_buy(self, state, cfg, asset, key, gross, cost):
+        sums = _sector_values(state)
+        k = _sector_keys(state.snapshot)[asset.id]
+        if k is not None:
+            sums = {**sums, k: sums.get(k, 0) + gross}
+        return self._of(sums, portfolio.invested(state) + gross, cfg)
+
+
+class CorrelationPenalty:
+    """-lambda_corr x investido x soma_{i<j} 2 w_i w_j rho_ij sobre ativos nao-RF."""
+    name = 'CorrelationPenalty'
+
+    def _of(self, cross: float, inv: int, cfg):
+        return -round(cfg.lambda_corr * cross / inv) if inv else 0
+
+    def _cross(self, state, cfg) -> float:
+        return portfolio.memo_cfg(state, 'cross_sum', cfg,
+                                  lambda: _cross_sum(_asset_values(state), _rho_rows(state.snapshot, cfg)))
+
+    def value(self, state, cfg):
+        return self._of(self._cross(state, cfg), portfolio.invested(state), cfg)
+
+    def after_buy(self, state, cfg, asset, key, gross, cost):
+        cross = self._cross(state, cfg)
+        if not is_fixed_income(asset):  # O(n): so os pares do ativo comprado mudam
+            row = _rho_rows(state.snapshot, cfg)[asset.id]
+            cross += 2 * gross * math.fsum(v * row[j] for j, v in _asset_values(state).items() if j != asset.id)
+        return self._of(cross, portfolio.invested(state) + gross, cfg)
+
+
 class Costs:
     name = 'Costs'
 
@@ -138,7 +272,7 @@ class SoftRules:
         return -round(sum(_soft_penalty(r, state, cfg) for r in rules.RULES if not rules.is_hard(r, cfg)))
 
 
-TERMS = (ExpectedReturn(), ClassDeviation(), RegionDeviation(), Costs(), Taxes(), SoftRules())
+TERMS = (ExpectedReturn(), ClassDeviation(), RegionDeviation(), SectorConcentration(), CorrelationPenalty(), Costs(), Taxes(), SoftRules())
 
 
 def score(state, cfg: Config, terms=TERMS) -> dict:

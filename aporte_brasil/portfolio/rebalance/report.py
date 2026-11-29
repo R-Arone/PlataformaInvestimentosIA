@@ -108,7 +108,7 @@ def _merge_tax_reason(into: dict, other: dict) -> None:
     a['crossed_exemption'] = a.get('crossed_exemption', False) or b.get('crossed_exemption', False)
 
 
-TARGET_TERMS = ('ClassDeviation', 'RegionDeviation', 'SoftRules')  # "ajuste de metas" (R38)
+TARGET_TERMS = ('ClassDeviation', 'RegionDeviation', 'SectorConcentration', 'CorrelationPenalty', 'SoftRules')  # "ajuste de metas" (R38)
 
 
 def _operations(before, final, cfg: Config, swaps=()) -> list:
@@ -224,7 +224,7 @@ def build(snapshot, cfg: Config, result: dict, mode: str, profile: str, inputs: 
     ops = _operations(before, final, cfg, result.get('swaps', []))
     parked = sum(o.gross_cents + o.cost_cents for o in final.ops
                  if o.reason.get('kind') == 'caixa_sem_oportunidade')
-    warnings = list(dict.fromkeys([*result.get('warnings', []), *objective.warnings(final),
+    warnings = list(dict.fromkeys([*result.get('warnings', []), *objective.warnings(final, cfg),
                                    *_rf_tax_warnings(final)]))
     return _jsonable({
         'version': VERSION, 'mode': mode, 'profile': profile, 'inputs': inputs,

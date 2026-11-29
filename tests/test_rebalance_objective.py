@@ -290,7 +290,8 @@ class ExtraRuleTests(unittest.TestCase):
         st = portfolio.initial(snap(), 0)
         h = dict(st.holdings)
         h[(fx.ETFXX11, 'b3', 'other')] = (Decimal(1), 1, None)
-        self.assertEqual(len(objective.warnings(replace(st, holdings=h))), 1)
+        regional = [w for w in objective.warnings(replace(st, holdings=h)) if 'exposição a conferir' in w]
+        self.assertEqual(len(regional), 1)
 
     def test_crypto_tier_and_zero_return(self):
         s = snap(changes={'T0023': {'asset_class': 'crypto', 'product': 'Cripto', 'sector': 'Cripto'}})

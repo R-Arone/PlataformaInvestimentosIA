@@ -12,7 +12,7 @@ NO_DESTINATION = 'sem destino'
 LOW_GAIN = 'ganho insuficiente'
 PESSIMISTIC = 'cenário pessimista'
 TINY_CHUNK = 'bloco abaixo do mínimo'
-TARGET_TERMS = ('ClassDeviation', 'RegionDeviation', 'SoftRules')  # "ajuste de metas" (R38)
+TARGET_TERMS = ('ClassDeviation', 'RegionDeviation', 'SectorConcentration', 'CorrelationPenalty', 'SoftRules')  # "ajuste de metas" (R38)
 
 
 # ---- apoio -----------------------------------------------------------------

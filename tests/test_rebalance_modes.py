@@ -99,7 +99,8 @@ class LocalSwapTests(unittest.TestCase):
         s = snap({'T0013', 'T0023', 'ETFBR11'}, changes={'T0023': t23, 'ETFBR11': etf},
                  class_targets={'national': 100.0}, asset_limit_pct=100.0, sector_limit_pct=100.0)
         cfg = config.load(overrides={'risk_low_min': 0, 'risk_high_min': 0, 'risk_high_max': 100,
-                                     'risk_very_high_max': 100})
+                                     'risk_very_high_max': 100,
+                                     'lambda_sector': 0.0, 'lambda_corr': 0.0})  # so o desempate de IR
         _st, swaps, _rej = modes.swap_search(portfolio.initial(s, 0), cfg, max_iter=1)
         self.assertEqual(len(swaps), 1)
         self.assertEqual(swaps[0]['sell']['asset_id'], fx.T0023)

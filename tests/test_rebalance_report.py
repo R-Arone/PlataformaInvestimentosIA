@@ -118,7 +118,8 @@ class ReportTests(unittest.TestCase):
                 if d is not None:
                     self.assertEqual(o['return_delta'], d['ExpectedReturn'])
                     self.assertEqual(o['targets_delta'],
-                                     d['ClassDeviation'] + d['RegionDeviation'] + d['SoftRules'])
+                                     d['ClassDeviation'] + d['RegionDeviation'] + d['SectorConcentration']
+                                     + d['CorrelationPenalty'] + d['SoftRules'])
                     self.assertEqual(o['gain_net'], o['return_delta'] + o['targets_delta'] + d['Costs'] + d['Taxes'])
             for sw in rep['swaps']:
                 self.assertEqual(sw['net'], sw['return_delta'] + sw['targets_delta'] - sw['cost'])
