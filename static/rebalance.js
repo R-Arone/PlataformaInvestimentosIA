@@ -166,7 +166,9 @@
     const sgn = c => (num(c) > 0 ? '+' : '') + brl(c);
     const dv = x => (x.diversification && typeof x.diversification === 'object' ? x.diversification : {});
     const sectorCell = x => (x.sector == null || x.sector === '' ? '—' : clip(x.sector, 16) + ' · ' + pct(x.sector_weight, 0));
-    const rhoCell = x => (typeof x.avg_rho === 'number' && isFinite(x.avg_rho) ? x.avg_rho.toFixed(2).replace('.', ',') : '—');
+    const fin = v => typeof v === 'number' && isFinite(v);
+    // sem par com dado: 'ρ padrão' e o valor que o termo usa (média da classe ou o padrão, D10)
+    const rhoCell = x => (fin(x.avg_rho) ? x.avg_rho.toFixed(2).replace('.', ',') : fin(x.rho_fallback) ? 'ρ padrão ' + x.rho_fallback.toFixed(2).replace('.', ',') : '—');
     let body = `<text x="${C1}" y="14" text-anchor="end" class="rb-t-head">Setor</text><text x="${C2}" y="14" text-anchor="end" class="rb-t-head">Correlação</text>`;
     shown.forEach((x, i) => {
       const y = HEAD + 8 + i * ROW, name = esc(clip(x.ticker, 14) + ' · ' + routeLabel(x.route, x.platform));
@@ -186,8 +188,8 @@
       }
     });
     const extra = rows.length > shown.length ? `Mostrando ${shown.length} de ${rows.length}.` : 'Ganho esperado por real investido; bloqueados em cinza.';
-    body += `<text x="${X0}" y="${HEAD + shown.length * ROW + 26}" class="rb-t-small">${esc(extra)}</text><text x="${X0}" y="${HEAD + shown.length * ROW + 40}" class="rb-t-small">Setor: setor do ativo e quanto ele pesa hoje na carteira (— renda fixa e ETF amplo).</text><text x="${X0}" y="${HEAD + shown.length * ROW + 54}" class="rb-t-small">Correlação: média com seus ativos atuais, só pares com dado (— sem dado; 0 = independente, 1 = andam juntos).</text>`;
-    return svg(id, 840, HEAD + shown.length * ROW + 68, label, body);
+    body += `<text x="${X0}" y="${HEAD + shown.length * ROW + 26}" class="rb-t-small">${esc(extra)}</text><text x="${X0}" y="${HEAD + shown.length * ROW + 40}" class="rb-t-small">Setor: setor do ativo e quanto ele pesa hoje na carteira (— renda fixa e ETF amplo).</text><text x="${X0}" y="${HEAD + shown.length * ROW + 54}" class="rb-t-small">Correlação: média com seus ativos atuais, só pares com dado (— sem dado; 0 = independente, 1 = andam juntos).</text><text x="${X0}" y="${HEAD + shown.length * ROW + 68}" class="rb-t-small">ρ padrão: sem nenhum par com dado; vale a média dos pares conhecidos da classe (ou o valor padrão).</text>`;
+    return svg(id, 840, HEAD + shown.length * ROW + 82, label, body);
   }
 
   // 5. Custos, IR e vendas do mes x isencao.
@@ -251,12 +253,12 @@
     const swapLine = r.mode === 'realocacao' || (r.mode === 'aporte' && inp.allow_reallocation)
       ? `<li>Ativos novos nas trocas: <b>${esc(num(d.swap_assets_bought))} de ${lim(d.swap_max_assets)}</b></li>` : '';
     const items = [
-      `<li>Correlação média entre os ativos: <b>${esc(rho(c.before))} → ${esc(rho(c.after))}</b> <small>(0 = independentes, 1 = andam juntos; quanto menor, mais diversificado${known}; pares sem dado usam o valor padrão)</small></li>`,
+      `<li>Correlação média entre os ativos: <b>${esc(rho(c.before))} → ${esc(rho(c.after))}</b> <small>(0 = independentes, 1 = andam juntos; quanto menor, mais diversificado${known}; pares sem dado usam a média da classe ou o valor padrão)</small></li>`,
       `<li>Concentração por setor (HHI): <b>${esc(hhi(h.before))} → ${esc(hhi(h.after))}</b> <small>(1 = tudo num setor só)</small></li>`,
       capLine, swapLine,
       pairs.length ? `<li>Pares mais correlacionados: ${pairs.map(p => `<b>${esc(p.a)}</b> e <b>${esc(p.b)}</b> (${esc(rho(p.rho))})`).join('; ')}</li>` : '<li>Pares mais correlacionados: nenhum par com correlação conhecida na carteira.</li>',
       groups.length ? `<li>Grupos muito correlacionados: ${groups.map(g => `<b>${arr(g.tickers).map(esc).join(', ')}</b> ${esc(pct(g.weight))} da carteira (teto ${esc(pct(g.limit, 0))})`).join('; ')}<small>Os grupos se encadeiam: se A~B e B~C, A, B e C ficam no mesmo grupo.</small></li>` : '',
-      miss.length ? `<li>Sem dados de correlação (usado o valor padrão): ${miss.map(esc).join(', ')}</li>` : '',
+      miss.length ? `<li>Sem dados de correlação (usada a média da classe ou o valor padrão): ${miss.map(esc).join(', ')}</li>` : '',
     ].filter(Boolean);
     return `<h3 class="rb-sub">Diversificação</h3><ul class="rb-list rb-div">${items.join('')}</ul>`;
   }

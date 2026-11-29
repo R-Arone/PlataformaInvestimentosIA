@@ -271,7 +271,7 @@ def _ranking(moves: list[Move], state=None, cfg: Config | None = None) -> list[d
     def div(asset):
         if asset.id not in info:
             info[asset.id] = (objective.candidate_diversification(state, cfg, asset) if state is not None
-                              else {'avg_rho': None, 'sector': None, 'sector_weight': None})
+                              else {'avg_rho': None, 'rho_fallback': None, 'sector': None, 'sector_weight': None})
         return info[asset.id]
     rows = [{'asset_id': m.asset.id, 'ticker': m.asset.ticker, 'route': m.route.key,
              'platform': m.route.platform, 'gain_per_real': m.gain, 'blocked': m.blocked,

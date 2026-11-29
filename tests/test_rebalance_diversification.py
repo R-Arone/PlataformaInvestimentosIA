@@ -113,7 +113,8 @@ class CorrelationTermTests(unittest.TestCase):
         st = portfolio.initial(s, 0)
         self.assertEqual(correlation.rho(s, asset(s, 'NEW01'), asset(s, 'T0013'), CFG), 0.3)
         self.assertEqual([w for w in objective.warnings(st, CFG) if 'correlação' in w],
-                         ['Sem correlação para NEW01, NEW02: usado 0.3'])
+                         ['Sem correlação para NEW01, NEW02: usada a média dos pares conhecidos entre as classes '
+                          '(com 3+ pares) ou 0.3'])
         self.assertEqual([w for w in objective.warnings(portfolio.initial(base, 0), CFG) if 'correlação' in w], [])
         # NEW01 comprado: penalidade usa 0.3 com todas as demais posicoes de renda variavel
         a = asset(s, 'NEW01')
@@ -128,7 +129,7 @@ class CorrelationTermTests(unittest.TestCase):
         s = with_assets(fx.snapshot(correlations={}), replace(asset(fx.snapshot(), 'T0023'), id=NEW01,
                                                               ticker='NEW01', positions=()))
         cfg = config.load(overrides={'corr_default': 0.45})
-        self.assertTrue(any(w.endswith('usado 0.45') for w in objective.warnings(portfolio.initial(s, 0), cfg)))
+        self.assertTrue(any(w.endswith('ou 0.45') for w in objective.warnings(portfolio.initial(s, 0), cfg)))
 
     def test_only_fixed_income_and_one_asset(self):
         s = fx.snapshot()
@@ -220,6 +221,65 @@ class CorrelationTermTests(unittest.TestCase):
         st = portfolio.initial(s, 400_000)
         final, _ = search.greedy_buy(st, config.load())
         self.assertTrue(any(o.side == 'buy' and o.asset_id == fx.EXT01 for o in final.ops))
+
+
+class ClassMeanFallbackTests(unittest.TestCase):
+    """D10: par sem historico usa a media dos pares conhecidos entre as classes (3+ pares), senao o padrao."""
+    # nacionais: T0013, T0023, ETFBR11, NEW01 (sem historico); nac x nac conhecidos: 1:2, 1:3, 2:3
+    NAT3 = {'1:2': 0.85, '1:3': 0.6, '2:3': 0.55, '1:6': 0.2, '2:6': 0.4}
+
+    def snap(self, correlations):
+        base = fx.snapshot(correlations=correlations)
+        return with_assets(base, replace(asset(base, 'T0023'), id=NEW01, ticker='NEW01', positions=()))
+
+    def test_three_known_pairs_give_the_class_mean(self):
+        s = self.snap(self.NAT3)
+        mean = (0.85 + 0.6 + 0.55) / 3
+        self.assertAlmostEqual(correlation.rho(s, asset(s, 'NEW01'), asset(s, 'T0013'), CFG), mean)
+        self.assertAlmostEqual(correlation.class_means(s)[('national', 'national')], mean)
+        # nacional x internacional so tem 2 pares conhecidos (1:6, 2:6): fica o padrao
+        self.assertNotIn(('international', 'national'), correlation.class_means(s))
+        self.assertEqual(correlation.rho(s, asset(s, 'NEW01'), asset(s, 'EXT01'), CFG), CFG.corr_default)
+        # par conhecido, o proprio ativo e renda fixa nao mudam
+        self.assertEqual(correlation.rho(s, asset(s, 'T0013'), asset(s, 'T0023'), CFG), 0.85)
+        self.assertEqual(correlation.rho(s, asset(s, 'NEW01'), asset(s, 'NEW01'), CFG), 1.0)
+        self.assertEqual(correlation.rho(s, asset(s, 'NEW01'), asset(s, 'CDB01'), CFG), 0.0)
+
+    def test_two_known_pairs_keep_the_default(self):
+        s = self.snap({'1:2': 0.85, '1:3': 0.6})
+        self.assertEqual(correlation.class_means(s), {})
+        self.assertEqual(correlation.rho(s, asset(s, 'NEW01'), asset(s, 'T0013'), CFG), CFG.corr_default)
+
+    def test_term_uses_the_fallback_and_it_never_creates_a_cluster_edge(self):
+        s = self.snap({'1:2': 0.9, '1:3': 0.9, '2:3': 0.9})  # media nac x nac 0,9 >= limiar
+        a = asset(s, 'NEW01')
+        st = portfolio.initial(s, 400_000)
+        after, gross, cost = bought(st, a, '20')
+        held = [(x, v) for x, *_r, v in portfolio.iter_values(after) if not x.is_cash]
+        quad = sum(v1 * v2 * correlation.rho(s, x1, x2, CFG) for x1, v1 in held for x2, v2 in held)
+        self.assertEqual(CORR.value(after, CFG), -round(CFG.lambda_corr * quad / portfolio.invested(after)))
+        self.assertEqual(CORR.after_buy(st, CFG, a, None, gross, cost), CORR.value(after, CFG))
+        self.assertNotIn(NEW01, {i for g in correlation.clusters(s, CFG) for i in g})
+
+    def test_ranking_marks_rho_padrao(self):
+        s = self.snap(self.NAT3)
+        rows = {r['ticker']: r for r in search.greedy_buy(portfolio.initial(s, 1_000_000), CFG)[1]}
+        new = rows['NEW01']
+        self.assertIsNone(new['avg_rho'])  # nenhum par conhecido com as posicoes
+        st = portfolio.initial(s, 1_000_000)
+        values = {x.id: v for x, *_r, v in portfolio.iter_values(st) if not x.is_cash and x.asset_class != 'rf'}
+        used = sum(v * correlation.rho(s, asset(s, 'NEW01'), portfolio.asset_of(st, i), CFG)
+                   for i, v in values.items()) / sum(values.values())
+        self.assertAlmostEqual(new['rho_fallback'], used)
+        self.assertIsNone(rows['T0013']['rho_fallback'])  # tem par conhecido
+        self.assertIsNone(rows['CDB01']['rho_fallback'])
+
+    def test_warning_names_the_fallback(self):
+        s = self.snap(self.NAT3)
+        msgs = [w for w in objective.warnings(portfolio.initial(s, 0), CFG) if 'correlação' in w]
+        self.assertEqual(msgs, ['Sem correlação para ETFUS11, ETFXX11, FII01, NEW01: usada a média dos pares '
+                                'conhecidos entre as classes '
+                                '(com 3+ pares) ou 0.3'])
 
 
 class VarianceFormTests(unittest.TestCase):

@@ -238,6 +238,24 @@ class RenderTests(unittest.TestCase):
         self.assertIn('>—</text>', rk[:rk.index('</svg>')])  # ETFBR11: setor '—', rho 0,60
         self.assertIn('>0,60</text>', rk)
 
+    def test_ranking_marks_rho_padrao_for_candidate_without_data(self):
+        """D10: candidato sem nenhum par com dado mostra 'ρ padrão' e o valor usado; com dado, o numero."""
+        rep = build()
+        rows = {r['ticker']: r for r in rep['considered']}
+        rep['considered'] = [{**rows['ETFXX11'], 'avg_rho': None, 'rho_fallback': 0.583, 'blocked': None,
+                              'gain_per_real': 0.1},
+                             {**rows['T0023'], 'rho_fallback': None}]
+        rk = self.render(rep)
+        rk = rk[rk.index('id="rb-chart-ranking"'):]
+        rk = rk[:rk.index('</svg>')]
+        self.assertIn('>ρ padrão 0,58</text>', rk)
+        self.assertIn('>0,85</text>', rk)
+        self.assertIn('ρ padrão: sem nenhum par com dado', rk)
+        rep['considered'][0]['rho_fallback'] = EVIL  # campo invalido: volta ao traço, sem quebrar
+        rk = self.render(rep)
+        self.assertNotIn('<img', rk)
+        self.assertNotIn('>ρ padrão &lt;', rk)
+
     def test_swap_limit_line_in_reallocation(self):
         rep = build('realocacao', 0, snapshot=overvalued())
         html = self.render(rep)

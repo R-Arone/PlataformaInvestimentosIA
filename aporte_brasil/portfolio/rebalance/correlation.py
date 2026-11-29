@@ -41,13 +41,47 @@ def pearson(series: dict[int, dict[str, float]], min_obs: int) -> dict[str, floa
     return out
 
 
+MIN_CLASS_PAIRS = 3  # pares conhecidos entre duas classes para usar a média delas no lugar do padrão
+_CLASS_MEANS: dict = {}
+
+
+def class_means(snapshot: Snapshot) -> dict:
+    """(classe, classe) em ordem -> média dos ρ conhecidos entre ativos de renda variável dessas
+    classes, só com MIN_CLASS_PAIRS ou mais pares (D10). Calculado uma vez por snapshot."""
+    hit = _CLASS_MEANS.get(id(snapshot))
+    if hit is not None and hit[0] is snapshot:
+        return hit[1]
+    of = {a.id: a.asset_class for a in snapshot.assets if not is_fixed_income(a)}
+    sums: dict = {}
+    for key, value in snapshot.correlations.items():
+        a, b = (int(x) for x in key.split(':'))
+        if a != b and a in of and b in of:
+            k = tuple(sorted((of[a], of[b])))
+            total, n = sums.get(k, (0.0, 0))
+            sums[k] = (total + value, n + 1)
+    out = {k: total / n for k, (total, n) in sums.items() if n >= MIN_CLASS_PAIRS}
+    if len(_CLASS_MEANS) >= 16:
+        _CLASS_MEANS.clear()
+    _CLASS_MEANS[id(snapshot)] = (snapshot, out)
+    return out
+
+
+def fallback(snapshot: Snapshot, a: Asset, b: Asset, cfg) -> float:
+    """ρ de um par sem histórico (D10): a média dos pares conhecidos entre as classes dos dois ativos
+    (ex.: ação nacional x ação nacional) quando há 3+ pares, senão cfg.corr_default. Assim um ativo
+    sem dados não parece mais diversificador que os parecidos com dados."""
+    return class_means(snapshot).get(tuple(sorted((a.asset_class, b.asset_class))), cfg.corr_default)
+
+
 def rho(snapshot: Snapshot, a: Asset, b: Asset, cfg) -> float:
-    """Correlação a usar entre dois ativos: 1 se o mesmo, 0 com renda fixa, senão a do snapshot ou o padrão."""
+    """Correlação a usar entre dois ativos: 1 se o mesmo, 0 com renda fixa, senão a do snapshot ou,
+    sem histórico do par, a média da classe / o padrão (fallback)."""
     if a.id == b.id:
         return 1.0
     if is_fixed_income(a) or is_fixed_income(b):
         return 0.0
-    return snapshot.correlations.get(pair_key(a.id, b.id), cfg.corr_default)
+    known = snapshot.correlations.get(pair_key(a.id, b.id))
+    return known if known is not None else fallback(snapshot, a, b, cfg)
 
 
 def missing(snapshot: Snapshot, assets, cfg) -> list[str]:
@@ -63,7 +97,7 @@ def clusters(snapshot: Snapshot, cfg) -> list[frozenset[int]]:
     """Grupos de ativos de renda variavel muito correlacionados (componentes conexos).
 
     Aresta quando a correlacao conhecida do par e >= cfg.corr_cluster_threshold; o padrao
-    (corr_default) nunca cria aresta. ETF amplo (risk.is_broad_etf) fica fora, como no e como aresta
+    (corr_default) e a media da classe nunca criam aresta. ETF amplo (risk.is_broad_etf) fica fora, como no e como aresta
     (D8): e diversificado por construcao, e em reais os ETFs internacionais amplos andam juntos pelo
     dolar, o que juntaria toda a classe num grupo so. So grupos com 2+ ativos; calculado uma vez por
     snapshot e limiar.
