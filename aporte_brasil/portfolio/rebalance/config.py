@@ -40,8 +40,8 @@ class Config:
     br_exemption_cents: int = 2_000_000
     lambda_class: float = 2.0
     lambda_region: float = 1.0
-    lambda_sector: float = 0.2
-    lambda_corr: float = 0.5
+    lambda_sector: float = 0.1
+    lambda_corr: float = 0.15
     corr_default: float = 0.3  # correlacao assumida para par sem historico
     corr_cluster_threshold: float = 0.8
     corr_cluster_limit_pct: float = 25.0

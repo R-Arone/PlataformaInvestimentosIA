@@ -105,12 +105,17 @@ def iter_values(state: SimState):
     return iter(cached)
 
 
+CARRIERS: list = []  # funcoes (before, after, key, asset, delta) que passam derivados ao estado novo
+
+
 def _carry_values(before: SimState, after: SimState, key, asset: Asset, delta: int) -> SimState:
     """Passa ao estado novo os valores do anterior com so a posicao `key` alterada em `delta`.
 
     O valor de uma posicao e to_cents(qtd x preco) e o bruto da operacao e a diferenca desses
     totais, entao o resultado e identico ao recalculo completo (sem refazer Decimal por posicao).
     """
+    for carrier in CARRIERS:
+        carrier(before, after, key, asset, delta)
     totals = before.__dict__.get('_memo', {}).get('ops_totals')
     if totals is not None:
         op = after.ops[-1]

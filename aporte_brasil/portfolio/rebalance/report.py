@@ -108,7 +108,6 @@ def _merge_tax_reason(into: dict, other: dict) -> None:
     a['crossed_exemption'] = a.get('crossed_exemption', False) or b.get('crossed_exemption', False)
 
 
-TARGET_TERMS = ('ClassDeviation', 'RegionDeviation', 'SectorConcentration', 'CorrelationPenalty', 'SoftRules')  # "ajuste de metas" (R38)
 
 
 def _operations(before, final, cfg: Config, swaps=()) -> list:
@@ -147,7 +146,7 @@ def _operations(before, final, cfg: Config, swaps=()) -> list:
         annual = ret / cfg.horizon_years
         g['breakeven_h'] = cost / annual if annual > 0 else None
         g['return_delta'] = g['terms_delta']['ExpectedReturn']
-        g['targets_delta'] = sum(g['terms_delta'][t] for t in TARGET_TERMS)
+        g['targets_delta'] = sum(g['terms_delta'][t] for t in objective.TARGET_TERMS)
         del g['asset_id']
         out.append(g)
     return out

@@ -12,7 +12,6 @@ NO_DESTINATION = 'sem destino'
 LOW_GAIN = 'ganho insuficiente'
 PESSIMISTIC = 'cenário pessimista'
 TINY_CHUNK = 'bloco abaixo do mínimo'
-TARGET_TERMS = ('ClassDeviation', 'RegionDeviation', 'SectorConcentration', 'CorrelationPenalty', 'SoftRules')  # "ajuste de metas" (R38)
 
 
 # ---- apoio -----------------------------------------------------------------
@@ -97,7 +96,7 @@ def _trial(state, base: dict, guard_floor: int, position, cfg: Config, budget=No
         'gross': gross, 'net': net, 'cost': cost,
         # R38: net = retorno esperado em H + ajuste de metas − (custos + IR)
         'return_delta': d_return,
-        'targets_delta': sum(after['terms'][t] - base['terms'][t] for t in TARGET_TERMS),
+        'targets_delta': sum(after['terms'][t] - base['terms'][t] for t in objective.TARGET_TERMS),
         'breakeven_h': (cost / (d_return / cfg.horizon_years)) if d_return > 0 else None,
         'pessimistic_delta': pess_after - pessimistic(state, cfg),
         '_state': trial,

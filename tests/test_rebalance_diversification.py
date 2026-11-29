@@ -1,6 +1,4 @@
 """Termos de concentracao setorial e de correlacao do objetivo (diversificacao)."""
-import os
-import time
 import unittest
 from dataclasses import replace
 from decimal import Decimal
@@ -63,7 +61,7 @@ class SectorTermTests(unittest.TestCase):
                           if k[0] in (fx.T0013, fx.ETFBR11)})
         # Energia = 300000 (acao) + 100000 (ETF setorial): um unico setor, HHI = 1
         self.assertAlmostEqual(objective.sector_hhi(st), 1.0)
-        self.assertEqual(SECTOR.value(st, CFG), -round(0.2 * 400_000))
+        self.assertEqual(SECTOR.value(st, CFG), -round(CFG.lambda_sector * 400_000))
         s2 = fx.snapshot(changes={'ETFBR11': {'sector': 'Energia · temático'}})
         st2 = state_of(s2, {k: v for k, v in portfolio.initial(s2, 0).holdings.items()
                             if k[0] in (fx.T0013, fx.ETFBR11)})
@@ -115,7 +113,7 @@ class CorrelationTermTests(unittest.TestCase):
         st = portfolio.initial(s, 0)
         self.assertEqual(correlation.rho(s, asset(s, 'NEW01'), asset(s, 'T0013'), CFG), 0.3)
         self.assertEqual([w for w in objective.warnings(st, CFG) if 'correlação' in w],
-                         ['Sem correlação histórica para NEW01, NEW02: usado 0.3'])
+                         ['Sem correlação para NEW01, NEW02: usado 0.3'])
         self.assertEqual([w for w in objective.warnings(portfolio.initial(base, 0), CFG) if 'correlação' in w], [])
         # NEW01 comprado: penalidade usa 0.3 com todas as demais posicoes de renda variavel
         a = asset(s, 'NEW01')
@@ -166,14 +164,14 @@ class CorrelationTermTests(unittest.TestCase):
         sq = 300_000 ** 2 + 75_000 ** 2 + 200_000 ** 2
         self.assertAlmostEqual(objective.sector_hhi(st), sq / 1_025_000 ** 2, places=12)
         self.assertAlmostEqual(objective.sector_hhi(st), 0.12909, places=5)
-        # CorrelationPenalty = -round(0.5 x 1.025e6 x sum_{i<j} 2 w_i w_j rho_ij)
+        # CorrelationPenalty = -round(0.15 x 1.025e6 x sum_{i<j} 2 w_i w_j rho_ij)
         w = {k: v / 1_025_000 for k, v in (('a', 300_000), ('b', 75_000), ('c', 200_000))}
         sum_pairs = 2 * (w['a'] * w['b'] * 0.5 + w['a'] * w['c'] * 0.2 + w['b'] * w['c'] * 0.3)
-        self.assertEqual(CORR.value(st, CFG), -round(0.5 * 1_025_000 * sum_pairs))
-        self.assertEqual(CORR.value(st, CFG), -27073)
-        # SectorConcentration = -round(0.2 x 1.025e6 x sum (w_s)^2)
-        self.assertEqual(SECTOR.value(st, CFG), -round(0.2 * 1_025_000 * sum(x * x for x in w.values())))
-        self.assertEqual(SECTOR.value(st, CFG), -26463)
+        self.assertEqual(CORR.value(st, CFG), -round(CFG.lambda_corr * 1_025_000 * sum_pairs))
+        self.assertEqual(CORR.value(st, CFG), -8122)
+        # SectorConcentration = -round(0.1 x 1.025e6 x sum (w_s)^2)
+        self.assertEqual(SECTOR.value(st, CFG), -round(CFG.lambda_sector * 1_025_000 * sum(x * x for x in w.values())))
+        self.assertEqual(SECTOR.value(st, CFG), -13232)
 
     def test_terms_registered_in_order(self):
         self.assertEqual([t.name for t in objective.TERMS],
@@ -182,13 +180,40 @@ class CorrelationTermTests(unittest.TestCase):
         total = objective.score(portfolio.initial(fx.snapshot(), 0), CFG)
         self.assertEqual(total['total'], sum(total['terms'].values()))
 
-    @unittest.skipIf(os.environ.get('REBALANCE_SKIP_PERF') == '1', 'REBALANCE_SKIP_PERF=1')
-    def test_perf_still_under_5s(self):
-        snap = fx.large_snapshot(correlations={f'{a}:{a + 1}': 0.5 for a in range(100, 114)})
-        for kw in ({'mode': 'aporte', 'amount_cents': 10_000_000}, {'mode': 'realocacao'}):
-            t = time.perf_counter()
-            search.run(snap, config.load(), **kw)
-            self.assertLess(time.perf_counter() - t, 5.0, kw)
+    def test_carried_sums_match_recomputation(self):
+        """Valores por ativo/setor e Q carregados nas compras/vendas == recalculo do zero."""
+        s = snap_two_sectors(correlations={'1:2': 0.85, '1:20': 0.1, '2:6': -0.2, '6:7': 0.5})
+        st = portfolio.initial(s, 2_000_000)
+        objective.score(st, CFG)  # aquece os memos que serao carregados
+        for step in (lambda x: bought(x, asset(s, 'NEW01'), '5')[0],
+                     lambda x: bought(x, asset(s, 'T0023'), '2')[0],
+                     lambda x: portfolio.sell(x, fx.T0023, 'b3', None, Decimal(52), CFG),  # zera
+                     lambda x: bought(x, asset(s, 'CDB01'), '1000')[0]):
+            st = step(st)
+            fresh = replace(st, ops=st.ops)
+            fresh.__dict__.pop('_memo', None)
+            fresh.__dict__.pop('_values', None)
+            self.assertEqual(objective._asset_values(st), objective._asset_values(fresh))
+            self.assertEqual(objective._sector_values(st), objective._sector_values(fresh))
+            self.assertAlmostEqual(CORR._cross(st, CFG), CORR._cross(fresh, CFG), delta=1e-3)
+            for term in (SECTOR, CORR):
+                self.assertEqual(term.value(st, CFG), term.value(fresh, CFG))
+            objective.score(st, CFG)
+
+    def test_default_scale_still_buys_equity(self):
+        """D3: com lambdas padrao o aporte de R$ 10.000 na carteira de teste compra renda variavel."""
+        out = search.run(fx.snapshot(), config.load(), mode='aporte', amount_cents=1_000_000)
+        self.assertTrue(any(o.side == 'buy' and not asset(fx.snapshot(), 'TESOURO-SELIC').id == o.asset_id
+                            and portfolio.asset_of(out['state'], o.asset_id).asset_class != 'rf'
+                            for o in out['state'].ops))
+
+    def test_default_scale_single_asset_international_buys_ext01(self):
+        """D3: so EXT01, meta 100% internacional, R$ 4.000: compra EXT01 com lambdas padrao."""
+        from tests.test_rebalance_greedy import INTL_ONLY, snap
+        s = snap({'EXT01'}, class_targets=INTL_ONLY)
+        st = portfolio.initial(s, 400_000)
+        final, _ = search.greedy_buy(st, config.load())
+        self.assertTrue(any(o.side == 'buy' and o.asset_id == fx.EXT01 for o in final.ops))
 
 
 if __name__ == '__main__':

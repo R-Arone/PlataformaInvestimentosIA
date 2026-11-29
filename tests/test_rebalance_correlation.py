@@ -84,7 +84,7 @@ class ConfigTests(unittest.TestCase):
         c = config.load()
         self.assertEqual((c.lambda_sector, c.lambda_corr, c.corr_default, c.corr_cluster_threshold,
                           c.corr_cluster_limit_pct, c.corr_min_obs, c.corr_window_days, c.max_new_assets),
-                         (0.2, 0.5, 0.3, 0.8, 25.0, 60, 365, 3))
+                         (0.1, 0.15, 0.3, 0.8, 25.0, 60, 365, 3))
         self.assertEqual(c.rule_modes['CorrelationCluster'], 'hard')
 
     def test_ranges(self):

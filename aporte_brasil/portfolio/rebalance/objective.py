@@ -30,15 +30,14 @@ def issuer_weights(state) -> dict:
     return portfolio.weights(state, 'issuer')
 
 
-def warnings(state, cfg: Config | None = None) -> list:
+def warnings(state, cfg: Config) -> list:
     tickers = dict.fromkeys(a.ticker for a, *_x in portfolio.iter_values(state)
                             if a.asset_class == 'international' and a.region not in portfolio.REGIONS)
     out = [f'{t}: exposição a conferir, fora da meta regional' for t in tickers]
-    cfg = cfg or Config()
     snapshot = state.snapshot
     no_history = sorted(correlation.missing(snapshot, snapshot.assets, cfg))
     if no_history:
-        out.append(f'Sem correlação histórica para {", ".join(no_history)}: usado {cfg.corr_default:g}')
+        out.append(f'Sem correlação para {", ".join(no_history)}: usado {cfg.corr_default:g}')
     return out
 
 
@@ -196,6 +195,40 @@ def mean_correlation(state, cfg: Config) -> float | None:
     return _cross_sum(values, rows) / 2 / weight
 
 
+def _carry_diversification(before, after, key, asset, delta) -> None:
+    """Passa ao estado novo (I1/R33) os valores por ativo/setor e a soma cruzada Q, ajustados so em
+    `key` (delta centavos), para que estados de trocas nao refacam a conta O(n^2)."""
+    cached = before.__dict__.get('_memo', {})
+    if is_fixed_income(asset) or not cached:
+        return
+    gone = key not in after.holdings
+    values = cached.get('asset_values')
+    if values is not None:
+        new = dict(values)
+        new[asset.id] = new.get(asset.id, 0) + delta
+        if gone and not any(k[0] == asset.id for k in after.holdings):
+            del new[asset.id]
+        portfolio.memo(after, 'asset_values', lambda: new)
+    sectors = cached.get('sector_values')
+    sk = _sector_keys(before.snapshot)[asset.id]
+    if sectors is not None and sk is not None:
+        new_s = dict(sectors)
+        new_s[sk] = new_s.get(sk, 0) + delta
+        if not new_s[sk]:
+            del new_s[sk]
+        portfolio.memo(after, 'sector_values', lambda: new_s)
+    if values is None:
+        return
+    for mk, hit in [(m, h) for m, h in cached.items() if isinstance(m, tuple) and m[:2] == ('cfg', 'cross_sum')]:
+        cfg, cross = hit
+        row = _rho_rows(before.snapshot, cfg)[asset.id]
+        cross = cross + 2 * delta * math.fsum(v * row[j] for j, v in values.items() if j != asset.id)
+        portfolio.memo(after, mk, lambda c=(cfg, cross): c)
+
+
+portfolio.CARRIERS.append(_carry_diversification)
+
+
 class SectorConcentration:
     """-lambda_sector x investido x soma_setor (w_s/100)^2; fora RF e ETF amplo."""
     name = 'SectorConcentration'
@@ -271,6 +304,9 @@ class SoftRules:
     def value(self, state, cfg):
         return -round(sum(_soft_penalty(r, state, cfg) for r in rules.RULES if not rules.is_hard(r, cfg)))
 
+
+TARGET_TERMS = ('ClassDeviation', 'RegionDeviation', 'SectorConcentration', 'CorrelationPenalty',
+                'SoftRules')  # "ajuste de metas" (R38)
 
 TERMS = (ExpectedReturn(), ClassDeviation(), RegionDeviation(), SectorConcentration(), CorrelationPenalty(), Costs(), Taxes(), SoftRules())
 

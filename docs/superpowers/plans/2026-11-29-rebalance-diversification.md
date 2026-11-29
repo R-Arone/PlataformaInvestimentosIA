@@ -12,7 +12,7 @@
 
 ## Global Constraints
 - Tudo do plano anterior (`docs/superpowers/plans/2026-11-28-rebalance-search.md`, Global Constraints) continua valendo: centavos `int`, sem dependências novas, sem rede, mensagens em português, tickers fictícios nos testes, `check_git_safety` limpo.
-- Novos padrões de `Config`: `lambda_sector=0.2`, `lambda_corr=0.5`, `corr_default=0.3`, `corr_cluster_threshold=0.8`, `corr_cluster_limit_pct=25.0`, `corr_min_obs=60`, `corr_window_days=365`, `max_new_assets=3` (0 = ilimitado). `rule_modes` ganha `'CorrelationCluster': 'hard'`.
+- Novos padrões de `Config`: `lambda_sector=0.1`, `lambda_corr=0.15` (D3), `corr_default=0.3`, `corr_cluster_threshold=0.8`, `corr_cluster_limit_pct=25.0`, `corr_min_obs=60`, `corr_window_days=365`, `max_new_assets=3` (0 = ilimitado). `rule_modes` ganha `'CorrelationCluster': 'hard'`.
 - Pesos sobre o valor investido (R11); RF (`model.is_fixed_income`) fica fora dos dois termos e da regra de grupos; ETF amplo (produto ETF cujo setor não contém "setorial"/"temático") fica fora do termo de setor.
 - O teste de desempenho existente (30 ativos, aporte R$ 100 mil e realocação < 5 s) tem de continuar passando.
 - Testes: `python -m unittest discover -s tests -p "test_rebalance_*.py" -v`.
