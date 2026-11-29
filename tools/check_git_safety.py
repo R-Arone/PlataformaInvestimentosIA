@@ -115,7 +115,7 @@ SHORTCUT_ICONS={
 # Pacote de simulacao de aportes/rebalanceamento.
 MODULES.update('aporte_brasil/portfolio/rebalance/%s.py'%m for m in ['__init__', 'model', 'config', 'costs', 'taxes', 'returns', 'portfolio', 'risk', 'objective', 'rules', 'search', 'modes', 'report', 'adapter'])
 # Arquivos extras permitidos (caminhos exatos, sem curingas).
-EXTRA_FILES={'tests/fixtures/rebalance_snapshot.json','docs/superpowers/specs/2026-11-28-rebalance-search-design.md','docs/superpowers/plans/2026-11-28-rebalance-search.md'}
+EXTRA_FILES={'tests/fixtures/rebalance_snapshot.json','docs/superpowers/specs/2026-11-28-rebalance-search-design.md','docs/superpowers/plans/2026-11-28-rebalance-search.md','docs/superpowers/plans/2026-11-29-rebalance-diversification.md'}
 
 # Layout anterior (modulos soltos na raiz): so e aceito ao auditar o historico ja publicado.
 LEGACY_ROOT_MODULES={n.rsplit('/',1)[1] for n in MODULES if n.count('/')==2 and not n.endswith('__init__.py')}
