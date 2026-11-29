@@ -118,7 +118,8 @@ def _inputs(app, data) -> dict:
         _money(app, data, 'month_gains_br', 'Ganho do mês', low=-1e12)
     foreign = _money(app, data, 'foreign_year_net', 'Resultado anual no exterior', low=-1e12, default=0)
     return dict(mode=mode, amount_cents=amount_cents, asset_id=asset_id, quantity=quantity, profile=profile,
-                profiles=personal, overrides=overrides, max_assets=max_assets, region_targets=_region_targets(data.get('region_targets')),
+                profiles=personal, overrides=overrides, max_assets=max_assets,
+                region_targets=_region_targets(data.get('region_targets')),
                 rf_reference_real=None if rf is None else float(rf), default_platform=platform,
                 month_sales_br_cents=None if sales is None else _cents(sales),
                 month_gains_br_cents=None if gains is None else _cents(gains),

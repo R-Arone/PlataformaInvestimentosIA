@@ -47,7 +47,8 @@ class Config:
     corr_cluster_limit_pct: float = 25.0
     corr_min_obs: int = 60
     corr_window_days: int = 365
-    max_new_assets: int = 3  # 0 = ilimitado
+    max_new_assets: int = 3  # ativos distintos comprados pelo aporte (e pela recompra); 0 = ilimitado
+    max_swap_new_assets: int = 0  # ativos distintos comprados nas trocas; 0 = ilimitado (D5)
     class_band_pp: float = 5
     region_band_pp: float = 10
     risk_low_min: float = 20
@@ -146,7 +147,7 @@ _INT_BOUNDS = (
     ('max_swap_iter', 0, 200), ('direct_step_cents', 1000, 10_000_000), ('b3_step_units', 1, 100_000),
     ('sell_chunk_cents', 10_000, 100_000_000), ('min_ticket_cents', 0, 100_000_000),
     ('min_hold_months', 0, 120), ('max_quote_age_days', 0, 3650), ('max_balance_age_days', 0, 3650),
-    ('corr_min_obs', 2, 10_000), ('corr_window_days', 30, 3650), ('max_new_assets', 0, 100),
+    ('corr_min_obs', 2, 10_000), ('corr_window_days', 30, 3650), ('max_new_assets', 0, 100), ('max_swap_new_assets', 0, 100),
     ('brokerage_cents', 0, 100_000_000), ('br_exemption_cents', 0, 10**12),
     ('sell_min_gain_cents', 0, 10**12), ('soft_penalty_cents_per_pp', 0, 10**12))
 

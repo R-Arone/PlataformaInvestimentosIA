@@ -63,18 +63,22 @@ def _op_row(state, op, with_tax: bool) -> dict:
 
 # ---- troca local -------------------------------------------------------------
 
-def _trial(state, base: dict, guard_floor: int, position, cfg: Config, budget=None):
+def _trial(state, base: dict, guard_floor: int, position, cfg: Config, budget=None, since: int = 0,
+           flags: dict | None = None):
     """Avalia vender um bloco de `position` e comprar com o dinheiro. Devolve (troca, motivo)."""
     asset, rk, plat, held = position
     qty = _chunk(asset, rk, held, cfg.sell_chunk_cents, platform=plat)
     if qty <= 0:
         return None, TINY_CHUNK
     sold = portfolio.sell(state, asset.id, rk, plat, qty, cfg)
+    cap = search.Cap.for_swaps(cfg, since)  # D5: as trocas tem o proprio limite de ativos novos
     trial, _ = search.greedy_buy(sold, cfg, exclude_issuers=frozenset({asset.issuer}),
-                                 divisor=cfg.swap_step_divisor, budget=budget)
+                                 divisor=cfg.swap_step_divisor, budget=budget, cap=cap)
     new_ops = trial.ops[len(state.ops):]
+    if cap.binding and flags is not None:
+        flags['swap_cap'] = cap.message
     if len(new_ops) == 1:
-        return None, NO_DESTINATION
+        return None, NO_DESTINATION  # sem compra nenhuma o limite (n > 0) nunca e a causa
     violations = rules.check(state, trial, cfg, denominator=portfolio.invested(state))  # R22
     after = objective.score(trial, cfg)
     cost = sum(o.cost_cents + o.tax_cents for o in new_ops)
@@ -119,22 +123,24 @@ def _swap_key(s: dict):
     return (-ratio, -s['net'], not s['_easy'], s['sell']['ticker'], s['sell']['route'])
 
 
-def swap_search(state, cfg: Config, max_iter: int = 50, budget=None):
+def swap_search(state, cfg: Config, max_iter: int = 50, budget=None, flags: dict | None = None):
     """Troca local. Devolve (estado, trocas aceitas, trocas rejeitadas da 1a iteracao).
 
     R23: a trava pessimista compara com o estado de entrada da fase (nao so com o anterior),
     para que trocas sucessivas nao somem mais de pessimistic_limit_pct % do patrimonio de perda.
+    D5: `flags['swap_cap']` recebe a mensagem do limite quando ele segurou alguma tentativa.
     R22: as regras duras da troca medem os pesos sobre o investido do estado antes da troca.
     """
     guard_floor = pessimistic(state, cfg) - round(cfg.pessimistic_limit_pct / 100 * portfolio.total(state))
     swaps, rejected = [], None
+    since = len(state.ops)  # o limite de ativos das trocas conta so as compras desta fase
     for _ in range(max_iter):
         if budget is not None and budget.exhausted:
             break
         base = objective.score(state, cfg)
         accepted, first_rejected = [], []
         for position in _positions(state, cfg):
-            swap, reason = _trial(state, base, guard_floor, position, cfg, budget)
+            swap, reason = _trial(state, base, guard_floor, position, cfg, budget, since, flags)
             if reason is None:
                 accepted.append(swap)
                 continue
@@ -299,23 +305,29 @@ def run(snapshot, cfg: Config, mode: str, amount_cents: int = 0, asset_id: int |
     _validate(mode, amount_cents, asset_id, quantity)
     out = {'ranking': [], 'swaps': [], 'rejected_swaps': [], 'warnings': []}
     budget = search.Budget(cfg.max_evaluations)  # R33: o resgate nao para no meio (fora do teto)
+    cap, flags = search.Cap.for_buys(cfg), {}
     if mode == 'aporte':
-        state, out['ranking'] = search.greedy_buy(portfolio.initial(snapshot, amount_cents), cfg, budget=budget)
+        state, out['ranking'] = search.greedy_buy(portfolio.initial(snapshot, amount_cents), cfg, budget=budget,
+                                                  cap=cap)
         if allow_reallocation:
-            state, out['swaps'], out['rejected_swaps'] = swap_search(state, cfg, cfg.max_swap_iter, budget)
+            state, out['swaps'], out['rejected_swaps'] = swap_search(state, cfg, cfg.max_swap_iter, budget, flags)
         state = search.fill_cash(state, cfg)
     elif mode == 'realocacao':
         state, out['swaps'], out['rejected_swaps'] = swap_search(portfolio.initial(snapshot, 0), cfg,
-                                                                 cfg.max_swap_iter, budget)
+                                                                 cfg.max_swap_iter, budget, flags)
     elif mode == 'venda_dirigida':
         state = _directed_sale(portfolio.initial(snapshot, 0), cfg, asset_id, quantity,
                                0 if quantity is not None else amount_cents)
         if not keep_cash:
             issuer = portfolio.asset_of(state, asset_id).issuer
             state, out['ranking'] = search.greedy_buy(state, cfg, exclude_issuers=frozenset({issuer}),
-                                                      budget=budget)
+                                                      budget=budget, cap=cap)
     else:
         state, out['warnings'] = _withdraw(portfolio.initial(snapshot, 0), cfg, amount_cents)
+    if cap.binding:
+        out['warnings'].append(f'{cap.message.replace(" neste aporte", "")} atingido; a sobra foi para o caixa')
+    if flags.get('swap_cap'):
+        out['warnings'].append(f"{flags['swap_cap']} atingido; algumas trocas ficaram limitadas")
     if budget.exhausted:
         out['warnings'].append(budget.warning())
     out['state'] = state

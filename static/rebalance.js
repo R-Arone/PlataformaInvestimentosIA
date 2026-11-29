@@ -241,10 +241,14 @@
   }
 
   // Campo "Máx. de ativos" (Task 4): 1 a 10 e Ilimitado (0); padrao 3.
-  function maxAssetsField(cur) {
+  const MAX_DEFAULT = 3;
+  // valor lembrado so se for um inteiro de 0 a 10 escrito por extenso; qualquer outra coisa volta ao padrao
+  const parseMax = raw => (typeof raw === 'string' || typeof raw === 'number') && /^(10|[0-9])$/.test(String(raw)) ? Number(raw) : MAX_DEFAULT;
+  function maxAssetsField(raw) {
+    const cur = parseMax(raw);
     const list = [...Array(10)].map((_, i) => [String(i + 1), String(i + 1)]).concat([['0', 'Ilimitado']]);
     const opts = list.map(([v, t]) => `<option value="${esc(v)}"${v === String(cur) ? ' selected' : ''}>${esc(t)}</option>`).join('');
-    return `<div class="field"><label for="rb-max-assets">Máx. de ativos</label><select id="rb-max-assets" name="max_assets">${opts}</select><small class="form-hint">Quantos ativos diferentes a simulação pode comprar (reforçar um já comprado não conta).</small></div>`;
+    return `<div class="field"><label for="rb-max-assets">Máx. de ativos</label><select id="rb-max-assets" name="max_assets">${opts}</select><small class="form-hint">Quantos ativos diferentes a simulação pode comprar (reforçar um ativo já comprado nesta simulação não conta).</small></div>`;
   }
 
   // Metas regionais do formulario (R37): as tres preenchidas, ou todas vazias (sem metas -> null).
@@ -290,8 +294,8 @@
     const saved = () => { try { const v = JSON.parse(w.localStorage.getItem(STORE) || 'null'); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
     const remember = t => { try { if (t) w.localStorage.setItem(STORE, JSON.stringify(t)); else w.localStorage.removeItem(STORE); } catch (e) { /* sem armazenamento local */ } };
 
-    const MAX_STORE = 'rb-max-assets', MAX_DEFAULT = 3;
-    const savedMax = () => { try { const n = Number(w.localStorage.getItem(MAX_STORE)); return Number.isInteger(n) && n >= 0 && n <= 10 && w.localStorage.getItem(MAX_STORE) !== null ? n : MAX_DEFAULT; } catch (e) { return MAX_DEFAULT; } };
+    const MAX_STORE = 'rb-max-assets';
+    const savedMax = () => { try { return parseMax(w.localStorage.getItem(MAX_STORE)); } catch (e) { return MAX_DEFAULT; } };
     const rememberMax = n => { try { w.localStorage.setItem(MAX_STORE, String(n)); } catch (e) { /* sem armazenamento local */ } };
 
     function panel() {
@@ -368,6 +372,6 @@ ${maxAssetsField(savedMax())}
     });
   }
 
-  if (typeof module !== 'undefined' && module.exports) module.exports = { rebalanceHTML, regionTargets, maxAssetsField };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { rebalanceHTML, regionTargets, maxAssetsField, parseMax };
   if (typeof window !== 'undefined' && typeof document !== 'undefined') wire();
 })();

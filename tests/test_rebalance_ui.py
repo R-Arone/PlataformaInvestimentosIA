@@ -34,6 +34,11 @@ const out = JSON.parse(require('fs').readFileSync(process.argv[3], 'utf8')).map(
 });
 process.stdout.write(JSON.stringify(out));
 """
+PARSE_RUNNER = """
+const {parseMax, maxAssetsField} = require(process.argv[2]);
+const vals = JSON.parse(require('fs').readFileSync(process.argv[3], 'utf8'));
+process.stdout.write(JSON.stringify(vals.map(v => [parseMax(v), maxAssetsField(v)])));
+"""
 MAX_RUNNER = """
 const {maxAssetsField} = require(process.argv[2]);
 process.stdout.write(JSON.stringify([3, 0, 7].map(maxAssetsField)));
@@ -276,6 +281,7 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         default, unlimited, seven = json.loads(p.stdout)
         self.assertIn('Máx. de ativos', default)
+        self.assertIn('reforçar um ativo já comprado nesta simulação não conta', default)
         self.assertIn('id="rb-max-assets"', default)
         self.assertIn('<option value="3" selected>3</option>', default)
         self.assertIn('<option value="0">Ilimitado</option>', default)
@@ -285,6 +291,26 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(default.count(' selected'), 1)
         self.assertIn('<option value="0" selected>Ilimitado</option>', unlimited)
         self.assertIn('<option value="7" selected>7</option>', seven)
+
+    def test_saved_max_is_strictly_parsed(self):
+        hostile = [None, '', ' 4', '4 ', '07', '11', '-1', '1.5', '1e1', '0x5', 'abc', '<img src=x onerror=1>',
+                   '3"><script>', [], {}, True, 3.5, -2, 11, 'NaN']
+        good = {'0': 0, '1': 1, '10': 10, '3': 3, 7: 7, 0: 0}
+        with tempfile.TemporaryDirectory() as d:
+            runner, data = Path(d) / 'run.js', Path(d) / 'vals.json'
+            runner.write_text(PARSE_RUNNER, encoding='utf-8')
+            data.write_text(json.dumps(hostile + list(good)), encoding='utf-8')
+            p = subprocess.run([NODE, str(runner), str(JS), str(data)], capture_output=True, text=True,
+                               encoding='utf-8', timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        for raw, (value, html) in zip(hostile, out):
+            self.assertEqual(value, 3, raw)
+            self.assertIn('<option value="3" selected>3</option>', html)
+            self.assertNotIn('<script', html)
+            self.assertNotIn('<img', html)
+        for (value, _html), want in zip(out[len(hostile):], good.values()):
+            self.assertEqual(value, want)
 
     def test_panel_sends_and_remembers_max_assets(self):
         js = JS.read_text(encoding='utf-8')

@@ -81,9 +81,12 @@ def memo_cfg(state: SimState, key, cfg: Config, fn):
     return hit[1]
 
 
-def bought_ids(state: SimState) -> frozenset:
-    """Ativos ja comprados nesta simulacao."""
-    return memo(state, 'bought', lambda: frozenset(o.asset_id for o in state.ops if o.side == 'buy'))
+def bought_ids(state: SimState, since: int = 0, skip_kind: str | None = None) -> frozenset:
+    """Ativos ja comprados nesta simulacao, so nas operacoes a partir do indice `since`, sem as de
+    reason.kind == `skip_kind` (ex.: 'caixa_sem_oportunidade')."""
+    return memo(state, ('bought', since, skip_kind), lambda: frozenset(
+        o.asset_id for o in state.ops[since:]
+        if o.side == 'buy' and (skip_kind is None or o.reason.get('kind') != skip_kind)))
 
 
 def iter_values(state: SimState):

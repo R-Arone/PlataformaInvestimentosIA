@@ -246,6 +246,22 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(json.load(f), json.loads(json.dumps(snapshot_to_json(fx.snapshot()))))
 
 
+    def test_cap_reason_and_warning_reach_the_report(self):
+        """Caso (c): max 1, o ativo escolhido bate numa regra dura e a sobra vai ao caixa; o relatorio diz por que."""
+        from tests.test_rebalance_greedy import snap_many
+        snap = snap_many(asset_limit_pct=8.0)
+        cfg = config.load(overrides={'max_new_assets': 1})
+        result = search.run(snap, cfg, 'aporte', amount_cents=3_000_000)
+        rep = report.build(snap, cfg, result, 'aporte', 'padrao', {'amount_cents': 3_000_000})
+        self.assertIn('Limite de 1 ativos atingido; a sobra foi para o caixa', rep['warnings'])
+        self.assertIn('Limite de 1 ativos neste aporte', {r['blocked'] for r in rep['considered']})
+        self.assertGreater(rep['cash']['amount'], 0)
+
+    def test_no_cap_warning_by_default_on_fixture(self):
+        rep = build_from_fixture(mode='aporte', amount=1_000_000)
+        self.assertFalse([w for w in rep['warnings'] if 'Limite de' in w])
+
+
 class CliTests(unittest.TestCase):
     def test_cli_writes_outside_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
