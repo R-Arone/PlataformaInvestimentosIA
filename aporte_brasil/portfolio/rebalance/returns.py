@@ -39,7 +39,14 @@ def bayes(asset: Asset, snapshot: Snapshot, cfg: Config) -> tuple[float, str]:
     return _clip(asset.bayes_pp, -cfg.bayes_max_pp, cfg.bayes_max_pp), 'Modelo bayesiano'
 
 
-ADJUSTERS: tuple[Adjuster, ...] = (quality, discount, critical, bayes)
+def expense(asset: Asset, snapshot: Snapshot, cfg: Config) -> tuple[float, str]:
+    """Taxa de administracao do ETF: o premio das classes e bruto de taxas."""
+    if asset.expense_pct is None:
+        return 0.0, 'Taxa de administração'
+    return -asset.expense_pct, 'Taxa de administração'
+
+
+ADJUSTERS: tuple[Adjuster, ...] = (quality, discount, critical, bayes, expense)
 
 
 def _base(asset: Asset, snapshot: Snapshot, cfg: Config) -> float | None:

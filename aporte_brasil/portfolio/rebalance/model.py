@@ -57,6 +57,10 @@ class Asset:
     liquid: bool = True
     rf_tax_pct: float | None = None
     rf_gain_pct: float | None = None
+    # Taxa de administracao anual do ETF (% a.a.) e yield anual de proventos (% a.a., teto em
+    # Config.dy_cap_pct); None = desconhecido. O yield nao entra no retorno esperado (ja esta no premio).
+    expense_pct: float | None = None
+    dy_pct: float | None = None
 
 
 def is_fixed_income(asset: Asset) -> bool:

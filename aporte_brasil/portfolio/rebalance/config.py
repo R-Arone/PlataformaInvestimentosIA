@@ -58,6 +58,7 @@ class Config:
     sell_min_ratio: float = 1.5
     sell_min_gain_cents: int = 20000
     min_hold_months: int = 6
+    dy_cap_pct: float = 12.0  # teto do yield usado no simulador; acima disso, aviso e uso do teto
     sell_chunk_cents: int = 100000
     b3_step_units: int = 1
     min_ticket_cents: int = 50_000

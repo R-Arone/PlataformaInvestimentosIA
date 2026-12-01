@@ -13,7 +13,7 @@ import statistics
 
 from aporte_brasil.company import stock_fundamentals
 from aporte_brasil.market import benchmark_prices
-from aporte_brasil.portfolio import holdings, investment_exposure, investment_risk, long_term, portfolio_coupling
+from aporte_brasil.portfolio import holdings, investment_exposure, investment_risk, long_term, portfolio_coupling, sector_analysis
 from . import config, correlation, model, modes, portfolio, report, search
 from .model import Asset, Position, Route, Snapshot
 
@@ -349,6 +349,37 @@ def _issuer(a) -> str:
     return long_term.issuer(a)
 
 
+def _expense(app, a, typ, warnings):
+    """Taxa total anual do ETF (%) da análise setorial já salva; sem valor, não desconta."""
+    if typ not in ('etf', 'global_etf'):
+        return None
+    value, _, _ = sector_analysis.metric(dict(a), 'expense_ratio', app.age)  # copia: metric grava caches
+    if not _numeric(value):
+        warnings.append(f"{a['ticker']}: taxa de administração não informada; o retorno não desconta taxa.")
+        return None
+    return float(value)
+
+
+def _dy(a, typ, warnings):
+    """Yield anual (%) de proventos do último ano disponível, limitado por Config.dy_cap_pct."""
+    if typ == 'fii':
+        from aporte_brasil.company import fii_research
+        item = fii_research.derived_metrics(dict(a)).get('dy')  # copia: sem escrita no estado local
+        value = item['value'] if item else None
+    elif typ == 'stock':
+        years = a.get('snapshots', {}).get('issuer_dividend_history', {}).get('data', {}).get('years', [])
+        value = max(years, key=lambda r: r['year'])['dy'] if years else None
+    else:
+        return None
+    if not _numeric(value):
+        return None
+    cap = config.Config().dy_cap_pct
+    if value > cap:
+        warnings.append(f"{a['ticker']}: yield de {value:.1f}% acima do teto de {cap:.0f}%; usa o teto.")
+        value = cap
+    return float(value)
+
+
 def _market_asset(app, a, state, opts, classes, inp, warnings) -> Asset:
     typ = a.get('asset_type', 'stock')
     route_key = _ROUTES.get(typ, 'b3')
@@ -377,7 +408,8 @@ def _market_asset(app, a, state, opts, classes, inp, warnings) -> Asset:
         positions=tuple(positions), quality=row['quality'],
         discount=round(discount, 4) if _numeric(discount) else None, critical_fail=_critical(a),
         bayes_pp=(ai['score'] - 50) / 50 if ai.get('applied') else None, scenario_pp={},
-        volatility=_volatility(app, a), fixed_rate_real=None, is_cash=False)
+        volatility=_volatility(app, a), fixed_rate_real=None, is_cash=False,
+        expense_pct=_expense(app, a, typ, warnings), dy_pct=_dy(a, typ, warnings))
 
 
 def _fixed_rate(f, macros):
